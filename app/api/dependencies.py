@@ -15,7 +15,10 @@ from app.application.categories import CategoryService
 from app.application.deletion import DeletionService
 from app.application.registration import RegistrationService
 from app.application.search import SearchService
+from app.application.whatsapp import WhatsAppMessageService
 from app.infrastructure.config import AppConfig, get_config
+from app.infrastructure.evolution import EvolutionApiClient
+from app.infrastructure.message_dedup import InMemoryProcessedMessageRegistry
 from app.infrastructure.openai import OpenAIService, create_openai_client
 from app.infrastructure.pinecone import (
     PineconeVectorRepository,
@@ -104,6 +107,17 @@ def _rate_limiter() -> InMemoryRateLimiter:
     return InMemoryRateLimiter()
 
 
+@lru_cache
+def _evolution_client() -> EvolutionApiClient:
+    return EvolutionApiClient(config=get_config().evolution_api)
+
+
+@lru_cache
+def _processed_message_registry() -> InMemoryProcessedMessageRegistry:
+    # Cached so every request shares one registry: deduplication depends on it.
+    return InMemoryProcessedMessageRegistry()
+
+
 def get_registration_service() -> RegistrationService:
     """Provide the registration service wired with its infrastructure deps."""
     return RegistrationService(
@@ -147,3 +161,12 @@ def get_category_service() -> CategoryService:
 def get_rate_limiter() -> InMemoryRateLimiter:
     """Provide the process-wide in-memory per-IP rate limiter."""
     return _rate_limiter()
+
+
+def get_whatsapp_message_service() -> WhatsAppMessageService:
+    """Provide the WhatsApp orchestration service (filter, dedup, RAG and send)."""
+    return WhatsAppMessageService(
+        search_service=get_search_service(),
+        evolution_client=_evolution_client(),
+        message_registry=_processed_message_registry(),
+    )

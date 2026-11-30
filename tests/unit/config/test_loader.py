@@ -88,6 +88,10 @@ def _section(index_name: str, env_label: str) -> dict[str, Any]:
             "initial": ["ALIMENTAÇÃO", "SAÚDE"],
             "fallback": "OUTROS",
         },
+        "evolution_api": {
+            "base_url": "http://localhost:3030",
+            "timeout_seconds": 10,
+        },
     }
 
 
@@ -360,4 +364,55 @@ def test_should_raise_when_database_section_missing(
 
     # Act / Assert
     with pytest.raises(ConfigError, match=section):
+        get_config()
+
+
+def test_should_load_evolution_api_section(
+    monkeypatch: pytest.MonkeyPatch, config_file: Path, _set_secrets: None
+) -> None:
+    # Arrange
+    monkeypatch.setenv("ENVIRONMENT", "dev")
+    monkeypatch.setenv("CONFIG_FILE", str(config_file))
+
+    # Act
+    config = get_config()
+
+    # Assert
+    assert config.evolution_api.base_url == "http://localhost:3030"
+    assert config.evolution_api.timeout_seconds == 10.0
+
+
+def test_should_raise_when_evolution_api_missing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, _set_secrets: None
+) -> None:
+    # Arrange
+    data = {"dev": _section("acha-local-services-dev", "development")}
+    del data["dev"]["evolution_api"]
+    monkeypatch.setenv("ENVIRONMENT", "dev")
+    monkeypatch.setenv("CONFIG_FILE", str(_write_config(tmp_path / "env.json", data)))
+
+    # Act / Assert
+    with pytest.raises(ConfigError, match="evolution_api"):
+        get_config()
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("base_url", ""), ("timeout_seconds", 0), ("timeout_seconds", -1)],
+)
+def test_should_raise_when_evolution_api_field_is_invalid(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    _set_secrets: None,
+    field: str,
+    value: object,
+) -> None:
+    # Arrange
+    data = {"dev": _section("acha-local-services-dev", "development")}
+    data["dev"]["evolution_api"][field] = value
+    monkeypatch.setenv("ENVIRONMENT", "dev")
+    monkeypatch.setenv("CONFIG_FILE", str(_write_config(tmp_path / "env.json", data)))
+
+    # Act / Assert
+    with pytest.raises(ConfigError, match=f"evolution_api.{field}"):
         get_config()

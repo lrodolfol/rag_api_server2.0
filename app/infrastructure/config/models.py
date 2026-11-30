@@ -1,7 +1,7 @@
 """Typed configuration models.
 
 Each application concern (OpenAI, Pinecone, Redis, PostgreSQL, company, bucket,
-semantic cache, categories) is modelled as its own section so the rest of the
+semantic cache, categories, EvolutionAPI) is modelled as its own section so the rest of the
 codebase depends on a single, validated configuration object instead of reading
 environment data ad hoc.
 
@@ -160,6 +160,18 @@ class CategoriesConfig(BaseModel):
         return names
 
 
+class EvolutionApiConfig(BaseModel):
+    """EvolutionAPI (WhatsApp gateway) connection configuration.
+
+    ``base_url`` is the host that changes between environments and
+    ``timeout_seconds`` bounds each outgoing request. The ``apikey`` is not
+    configured here: it arrives in every webhook payload.
+    """
+
+    base_url: str = Field(min_length=1)
+    timeout_seconds: float = Field(gt=0)
+
+
 class AppConfig(BaseModel):
     """Root configuration object aggregating every section."""
 
@@ -173,3 +185,4 @@ class AppConfig(BaseModel):
     postgres: PostgresConfig
     semantic_cache: SemanticCacheConfig
     categories: CategoriesConfig
+    evolution_api: EvolutionApiConfig

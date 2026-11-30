@@ -1,37 +1,38 @@
-"""WhatsApp search route.
+"""WhatsApp webhook route.
 
-Thin HTTP handler that delegates the whole retrieval-augmented-generation flow
-to the shared :class:`SearchService`, using the WhatsApp history channel and the
-sender's number as the per-user history key. The ready-made messages are
-streamed back as Server-Sent Events; the search runs before the stream is
-created, so its errors still become the standard :class:`ApiResponse` envelope.
+Thin HTTP handler for the EvolutionAPI ``messages.upsert`` webhook. It asks
+:class:`WhatsAppMessageService` whether the message must be answered (ignored
+and duplicated webhooks are filtered there) and, when it must, schedules the
+RAG search and the replies in background. The webhook is always acknowledged
+immediately with the standard :class:`ApiResponse` envelope, so the EvolutionAPI
+never retries it because of a timeout. The answer itself is delivered through
+the EvolutionAPI, never in this response.
 """
 
-from fastapi import APIRouter, Depends
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, BackgroundTasks, Depends, status
 
-from app.api.dependencies import get_search_service
-from app.api.patterns.streaming import SSE_OPENAPI_RESPONSES, sse_response
-from app.application.search import SearchService
+from app.api.dependencies import get_whatsapp_message_service
+from app.api.patterns.response import ApiResponse
+from app.application.whatsapp import WhatsAppMessageService
 from app.domain import WhatsAppSearchPayload
-from app.infrastructure.logging.logger import get_logger
-from app.infrastructure.redis import HistoryChannel
 
 router = APIRouter(tags=["search"])
-logger = get_logger(__name__)
 
 
 @router.post(
-    "/whatsapp", response_class=StreamingResponse, responses=SSE_OPENAPI_RESPONSES
+    "/whatsapp",
+    response_model=ApiResponse,
+    status_code=status.HTTP_200_OK,
 )
 async def search_whatsapp(
     payload: WhatsAppSearchPayload,
-    service: SearchService = Depends(get_search_service),
-) -> StreamingResponse:
-    """Answer a WhatsApp message through the shared RAG pipeline."""
-    logger.info("WhatsApp message received")
-    messages = await service.search(
-        HistoryChannel.WHATSAPP, payload.number, payload.text
+    background_tasks: BackgroundTasks,
+    service: WhatsAppMessageService = Depends(get_whatsapp_message_service),
+) -> ApiResponse:
+    """Acknowledge an EvolutionAPI webhook and answer it in background."""
+    if await service.accept(payload):
+        background_tasks.add_task(service.process, payload)
+    return ApiResponse(
+        status_code=status.HTTP_200_OK,
+        message="Webhook received",
     )
-    logger.info("WhatsApp response sent")
-    return sse_response(messages)

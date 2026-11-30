@@ -6,8 +6,11 @@ orchestration through the real routes, global exception handlers and response
 envelope. Only the external dependencies (OpenAI, Pinecone, Redis, S3 and the
 PostgreSQL semantic cache via the ``semantic_cache_db`` fixture) are replaced
 with in-memory fakes, so the full application wiring is covered while no
-external provider is contacted. Search answers arrive as Server-Sent Events
-streams and are decoded event by event, with the delay between events removed.
+external provider is contacted. Online-chat answers arrive as Server-Sent
+Events streams and are decoded event by event, with the delay between events
+removed. WhatsApp webhooks are acknowledged immediately and answered in
+background by the real :class:`WhatsAppMessageService`; its replies are captured
+by a fake EvolutionAPI client.
 """
 
 import asyncio
@@ -24,6 +27,7 @@ from app.api.dependencies import (
     get_rate_limiter,
     get_registration_service,
     get_search_service,
+    get_whatsapp_message_service,
 )
 from app.api.patterns import streaming
 from app.application.cache import SemanticCacheService
@@ -32,6 +36,7 @@ from app.application.deletion import DeletionService
 from app.application.registration import RegistrationService
 from app.application.search import SearchService
 from app.application.search import service as search_service
+from app.application.whatsapp import WhatsAppMessageService
 from app.domain import (
     ChatAnswer,
     CompanyRegistrationRequest,
@@ -48,6 +53,7 @@ from app.infrastructure.config import (
     PostgresConfig,
     SemanticCacheConfig,
 )
+from app.infrastructure.message_dedup import InMemoryProcessedMessageRegistry
 from app.infrastructure.openai.models import ModerationResult
 from app.infrastructure.pinecone import VectorMatch
 from app.infrastructure.postgres import PostgresSemanticCacheRepository
@@ -430,17 +436,22 @@ def test_e2e_should_answer_whatsapp_message_through_real_service(semantic_cache_
     vectors = _FakeVectorRepository(matches=matches)
     history = _FakeHistoryRepository()
     service = _search_service(openai, vectors, history)
+    evolution = _FakeEvolutionClient()
     app = create_app()
-    app.dependency_overrides[get_search_service] = lambda: service
+    _override_whatsapp(app, service, evolution)
     client = TestClient(app)
 
     # Act
-    response = client.post(
-        "/whatsapp", json={"number": "5535999999999", "text": "onde comer?"}
-    )
+    response = client.post("/whatsapp", json=_whatsapp_body("onde comer?"))
 
-    # Assert: answer returned and the turn was persisted on the WhatsApp channel.
-    assert _sse_messages(response) == [INTRO, "Padaria Central"]
+    # Assert: webhook acknowledged, answer sent through the EvolutionAPI and the
+    # turn persisted on the WhatsApp channel.
+    assert response.status_code == 200
+    assert response.json()["status_code"] == 200
+    assert evolution.sent == [
+        ("teste01", "test-evolution-api-key", "5535999999999", INTRO),
+        ("teste01", "test-evolution-api-key", "5535999999999", "Padaria Central"),
+    ]
     assert openai.chat_phrases == [["Padaria Central"]]
     channels = {channel for channel, _, _ in history.appended}
     assert channels == {HistoryChannel.WHATSAPP}
@@ -574,19 +585,18 @@ async def test_e2e_should_store_null_category_when_search_runs_without_filter(
 
 
 def test_e2e_should_return_safe_envelope_for_infrastructure_error(semantic_cache_db: Any) -> None:
-    # Arrange: the vector store fails while answering a WhatsApp message.
+    # Arrange: the vector store fails while answering an online-chat message.
     openai = _FakeOpenAIService()
     vectors = _FakeVectorRepository(fail_query=True)
     history = _FakeHistoryRepository()
     service = _search_service(openai, vectors, history)
     app = create_app()
     app.dependency_overrides[get_search_service] = lambda: service
+    app.dependency_overrides[get_rate_limiter] = lambda: InMemoryRateLimiter()
     client = TestClient(app)
 
     # Act
-    response = client.post(
-        "/whatsapp", json={"number": "5535999999999", "text": "onde comer?"}
-    )
+    response = client.post("/chat", json=_online_chat_body("onde comer?"))
 
     # Assert: generic 500 envelope, no internal detail leaked.
     assert response.status_code == 500
@@ -595,6 +605,27 @@ def test_e2e_should_return_safe_envelope_for_infrastructure_error(semantic_cache
     assert body["errors"] == ["internal_error"]
     assert body["message"] == "An unexpected error occurred."
     assert "Failed to query vectors" not in body["message"]
+
+
+def test_e2e_should_acknowledge_whatsapp_webhook_when_search_fails(
+    semantic_cache_db: Any,
+) -> None:
+    # Arrange: the vector store fails while answering a WhatsApp message.
+    service = _search_service(
+        _FakeOpenAIService(), _FakeVectorRepository(fail_query=True), _FakeHistoryRepository()
+    )
+    evolution = _FakeEvolutionClient()
+    app = create_app()
+    _override_whatsapp(app, service, evolution)
+    client = TestClient(app)
+
+    # Act
+    response = client.post("/whatsapp", json=_whatsapp_body("onde comer?"))
+
+    # Assert: the failure stays in background; nothing is sent to the user.
+    assert response.status_code == 200
+    assert response.json()["errors"] == []
+    assert evolution.sent == []
 
 
 def test_e2e_should_return_safe_envelope_for_unexpected_error() -> None:
@@ -607,12 +638,11 @@ def test_e2e_should_return_safe_envelope_for_unexpected_error() -> None:
 
     app = create_app()
     app.dependency_overrides[get_search_service] = lambda: _BrokenSearchService()
+    app.dependency_overrides[get_rate_limiter] = lambda: InMemoryRateLimiter()
     client = TestClient(app, raise_server_exceptions=False)
 
     # Act
-    response = client.post(
-        "/whatsapp", json={"number": "5535999999999", "text": "onde comer?"}
-    )
+    response = client.post("/chat", json=_online_chat_body("onde comer?"))
 
     # Assert: still the generic 500 envelope, no internal detail leaked.
     assert response.status_code == 500
@@ -623,6 +653,42 @@ def test_e2e_should_return_safe_envelope_for_unexpected_error() -> None:
 
 
 # --- Answer cache flow ---------------------------------------------------------
+
+
+class _FakeEvolutionClient:
+    """Records every message sent back to WhatsApp through the EvolutionAPI."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, str, str, str]] = []
+
+    async def send_text(self, instance: str, api_key: str, number: str, text: str) -> bool:
+        self.sent.append((instance, api_key, number, text))
+        return True
+
+
+def _override_whatsapp(
+    app: Any, search: SearchService, evolution: _FakeEvolutionClient
+) -> None:
+    """Answer webhooks with the real WhatsApp service over ``search`` and ``evolution``."""
+    service = WhatsAppMessageService(search, evolution, InMemoryProcessedMessageRegistry())
+    app.dependency_overrides[get_whatsapp_message_service] = lambda: service
+
+
+def _whatsapp_body(text: str, number: str = "5535999999999") -> dict[str, Any]:
+    """Evolution API webhook carrying ``text`` sent by ``number``."""
+    return {
+        "event": "messages.upsert",
+        "instance": "teste01",
+        "apikey": "test-evolution-api-key",
+        "data": {
+            "key": {
+                "remoteJid": f"{number}@s.whatsapp.net",
+                "fromMe": False,
+                "id": "AC3839886AD6C436B434B2FEDA6C70F5",
+            },
+            "message": {"conversation": text},
+        },
+    }
 
 
 def _online_chat_body(message: str, user_code: str = "4567895465") -> dict:
@@ -689,19 +755,20 @@ def test_e2e_should_share_cache_between_whatsapp_and_online_chat(semantic_cache_
     service = _search_service(
         openai, _FakeVectorRepository(matches=matches), _FakeHistoryRepository()
     )
+    evolution = _FakeEvolutionClient()
     app = create_app()
     app.dependency_overrides[get_search_service] = lambda: service
     app.dependency_overrides[get_rate_limiter] = lambda: InMemoryRateLimiter()
+    _override_whatsapp(app, service, evolution)
 
     # Act
     with TestClient(app) as client:
-        whatsapp = client.post(
-            "/whatsapp", json={"number": "5535999999999", "text": "onde comer?"}
-        )
+        client.post("/whatsapp", json=_whatsapp_body("onde comer?"))
         online = client.post("/chat", json=_online_chat_body("onde comer?"))
 
     # Assert
-    assert _sse_messages(whatsapp) == _sse_messages(online) == [INTRO, "Padaria Central"]
+    whatsapp_texts = [text for *_, text in evolution.sent]
+    assert whatsapp_texts == _sse_messages(online) == [INTRO, "Padaria Central"]
     assert len(openai.chat_phrases) == 1
 
 

@@ -6,6 +6,7 @@ from pydantic import ValidationError
 from app.infrastructure.config import (
     CategoriesConfig,
     EmbeddingModelConfig,
+    EvolutionApiConfig,
     FingerPrintConfig,
     OpenAIConfig,
     PostgresConfig,
@@ -222,3 +223,51 @@ def test_should_reject_blank_initial_category_name() -> None:
     # Act / Assert
     with pytest.raises(ValidationError, match="must not be blank"):
         CategoriesConfig(**_categories_data(initial=["SAÚDE", "  "]))
+
+
+EVOLUTION_API_FIELDS: dict[str, object] = {
+    "base_url": "http://localhost:3030",
+    "timeout_seconds": 10,
+}
+
+
+def test_should_build_evolution_api_config_with_all_fields() -> None:
+    # Act
+    config = EvolutionApiConfig(**EVOLUTION_API_FIELDS)
+
+    # Assert
+    assert config.base_url == "http://localhost:3030"
+    assert config.timeout_seconds == 10.0
+
+
+@pytest.mark.parametrize("missing_field", list(EVOLUTION_API_FIELDS))
+def test_should_reject_evolution_api_config_with_missing_field(
+    missing_field: str,
+) -> None:
+    # Arrange
+    fields = {k: v for k, v in EVOLUTION_API_FIELDS.items() if k != missing_field}
+
+    # Act / Assert
+    with pytest.raises(ValidationError, match=missing_field):
+        EvolutionApiConfig(**fields)
+
+
+def test_should_reject_evolution_api_config_with_empty_base_url() -> None:
+    # Arrange
+    fields = {**EVOLUTION_API_FIELDS, "base_url": ""}
+
+    # Act / Assert
+    with pytest.raises(ValidationError, match="base_url"):
+        EvolutionApiConfig(**fields)
+
+
+@pytest.mark.parametrize("timeout_seconds", [0, -1, -0.5])
+def test_should_reject_evolution_api_config_with_non_positive_timeout(
+    timeout_seconds: float,
+) -> None:
+    # Arrange
+    fields = {**EVOLUTION_API_FIELDS, "timeout_seconds": timeout_seconds}
+
+    # Act / Assert
+    with pytest.raises(ValidationError, match="timeout_seconds"):
+        EvolutionApiConfig(**fields)

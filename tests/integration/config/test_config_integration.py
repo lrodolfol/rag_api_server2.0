@@ -218,3 +218,39 @@ def test_should_raise_when_categories_removed_from_real_file(
     # Act / Assert
     with pytest.raises(ConfigError, match="categories"):
         get_config()
+
+
+@pytest.mark.parametrize("environment", ["dev", "prod"])
+@pytest.mark.parametrize("config_file", ["env.example.json", "env.json"])
+def test_should_load_evolution_api_from_real_file(
+    monkeypatch: pytest.MonkeyPatch, environment: str, config_file: str
+) -> None:
+    # Arrange
+    path = PROJECT_ROOT / config_file
+    if not path.exists():
+        pytest.skip(f"{config_file} not present in this checkout")
+    monkeypatch.setenv("CONFIG_FILE", str(path))
+    monkeypatch.setenv("ENVIRONMENT", environment)
+
+    # Act
+    config = get_config()
+
+    # Assert
+    assert config.evolution_api.base_url
+    assert config.evolution_api.timeout_seconds > 0
+
+
+def test_should_raise_when_evolution_api_removed_from_real_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Arrange
+    data = json.loads(EXAMPLE_CONFIG.read_text(encoding="utf-8"))
+    del data["dev"]["evolution_api"]
+    broken_file = tmp_path / "env.json"
+    broken_file.write_text(json.dumps(data), encoding="utf-8")
+    monkeypatch.setenv("CONFIG_FILE", str(broken_file))
+    monkeypatch.setenv("ENVIRONMENT", "dev")
+
+    # Act / Assert
+    with pytest.raises(ConfigError, match="evolution_api"):
+        get_config()
