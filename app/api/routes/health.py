@@ -1,6 +1,7 @@
 """Health-check route used to verify the application is up and responding."""
+import json
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 
 from app.api.patterns.response import ApiResponse
 

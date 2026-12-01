@@ -8,12 +8,16 @@ on an in-memory PostgreSQL (``semantic_cache_db`` fixture), so no external
 provider is contacted. The online-chat endpoint uses a real in-memory rate limiter (with
 a small window) to exercise the blocking path.
 
-Successful answers are Server-Sent Events streams: the body is split into its
+Online-chat answers are Server-Sent Events streams: the body is split into its
 ``data:`` events and each one is decoded back into its message. The delay
-between events is set to zero so the tests never wait.
+between events is set to zero so the tests never wait. WhatsApp answers are not
+in the response: the webhook is acknowledged and the messages are sent in
+background through a fake EvolutionAPI client, whose sends are asserted instead
+(the webhook route itself is covered by ``test_whatsapp_api.py``).
 """
 
 import json
+import uuid
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -27,12 +31,14 @@ from app.api.dependencies import (
     get_category_service,
     get_rate_limiter,
     get_search_service,
+    get_whatsapp_message_service,
 )
 from app.api.patterns import streaming
 from app.application.cache import SemanticCacheService
 from app.application.categories import CategoryService
 from app.application.search import SearchService
 from app.application.search import service as search_service
+from app.application.whatsapp import WhatsAppMessageService
 from app.domain import ChatAnswer, OpenIaException
 from app.infrastructure.config import (
     CategoriesConfig,
@@ -40,6 +46,7 @@ from app.infrastructure.config import (
     PostgresConfig,
     SemanticCacheConfig,
 )
+from app.infrastructure.message_dedup import InMemoryProcessedMessageRegistry
 from app.infrastructure.postgres import PostgresSemanticCacheRepository
 from app.infrastructure.pinecone import VectorMatch
 from app.infrastructure.rate_limit import InMemoryRateLimiter
@@ -99,6 +106,34 @@ class _FakeSearchService:
         return self._messages
 
 
+class _FakeEvolutionClient:
+    """Records the texts sent back to WhatsApp through the EvolutionAPI."""
+
+    def __init__(self) -> None:
+        self.texts: list[str] = []
+
+    async def send_text(self, instance: str, api_key: str, number: str, text: str) -> bool:
+        self.texts.append(text)
+        return True
+
+
+def _whatsapp_body(text: str, number: str = "5535999999999") -> dict[str, Any]:
+    """Evolution API webhook carrying ``text`` sent by ``number`` (unique message id)."""
+    return {
+        "event": "messages.upsert",
+        "instance": "teste01",
+        "apikey": "test-evolution-api-key",
+        "data": {
+            "key": {
+                "remoteJid": f"{number}@s.whatsapp.net",
+                "fromMe": False,
+                "id": uuid.uuid4().hex.upper(),
+            },
+            "message": {"conversation": text},
+        },
+    }
+
+
 def _client(
     service: _FakeSearchService,
     limiter: InMemoryRateLimiter | None = None,
@@ -108,41 +143,6 @@ def _client(
     if limiter is not None:
         app.dependency_overrides[get_rate_limiter] = lambda: limiter
     return TestClient(app)
-
-
-def test_should_stream_whatsapp_answer_as_sse_events_in_order() -> None:
-    # Arrange
-    service = _FakeSearchService([INTRO, "Padaria Central", "Café São João"])
-    client = _client(service)
-
-    # Act
-    response = client.post(
-        "/whatsapp", json={"number": "5535999999999", "text": "onde comer?"}
-    )
-
-    # Assert
-    _assert_sse_response(response)
-    assert response.text == (
-        f'data: {{"message": "{INTRO}"}}\n\n'
-        'data: {"message": "Padaria Central"}\n\n'
-        'data: {"message": "Café São João"}\n\n'
-    )
-    assert service.calls == [(HistoryChannel.WHATSAPP, "5535999999999", "onde comer?")]
-
-
-def test_should_reject_invalid_whatsapp_payload_with_validation_error() -> None:
-    # Arrange
-    service = _FakeSearchService()
-    client = _client(service)
-
-    # Act
-    response = client.post("/whatsapp", json={"number": "5535999999999"})
-
-    # Assert: validation error stays a JSON response (FastAPI default), not a stream.
-    assert response.status_code == 422
-    assert response.headers["content-type"].startswith("application/json")
-    assert response.json()["detail"]
-    assert service.calls == []
 
 
 def test_should_stream_online_chat_answer_as_sse_events_in_order() -> None:
@@ -199,10 +199,7 @@ class _FailingOpenAISearchService:
         raise OpenIaException("OpenAI request failed with internal detail")
 
 
-@pytest.mark.parametrize("endpoint", ["/whatsapp", "/chat"])
-def test_should_return_safe_envelope_instead_of_stream_when_openai_fails(
-    endpoint: str,
-) -> None:
+def test_should_return_safe_envelope_instead_of_stream_when_openai_fails() -> None:
     # Arrange
     app = create_app()
     app.dependency_overrides[get_search_service] = lambda: _FailingOpenAISearchService()
@@ -210,7 +207,7 @@ def test_should_return_safe_envelope_instead_of_stream_when_openai_fails(
     client = TestClient(app)
 
     # Act
-    response = _post(client, endpoint, "onde comer?")
+    response = _post(client, "/chat", "onde comer?")
 
     # Assert: the error happens before the stream, so the JSON envelope is kept.
     assert response.status_code == 500
@@ -251,6 +248,11 @@ DISTANT_EMBEDDING = [0.3, -0.2, 0.1]
 UNRELATED_QUESTION = "Onde tem pizza?"
 RAW_QUESTION = "  Onde VOCÊ vende   marmitas "
 NORMALIZED_QUESTION = "onde voce vende marmitas"
+
+
+def _received_question(endpoint: str) -> str:
+    """The question as the service receives it: the WhatsApp payload trims its edges."""
+    return RAW_QUESTION.strip() if endpoint == "/whatsapp" else RAW_QUESTION
 
 
 POSTGRES_CONFIG = PostgresConfig(
@@ -300,27 +302,37 @@ class _Pipeline:
             fingerprint_config=FINGER_PRINT,
             category_service=self.categories,
         )
+        self.evolution = _FakeEvolutionClient()
+        self.whatsapp = WhatsAppMessageService(
+            self.service, self.evolution, InMemoryProcessedMessageRegistry()
+        )
 
     def client(self) -> TestClient:
         app = create_app()
         app.dependency_overrides[get_search_service] = lambda: self.service
+        app.dependency_overrides[get_whatsapp_message_service] = lambda: self.whatsapp
         app.dependency_overrides[get_rate_limiter] = lambda: InMemoryRateLimiter()
         app.dependency_overrides[get_category_service] = lambda: self.categories
         return TestClient(app)
 
+    def ask(self, client: TestClient, endpoint: str, question: str) -> list[str]:
+        """Post ``question`` and return the answer: streamed (chat) or sent (WhatsApp)."""
+        already_sent = len(self.evolution.texts)
+        response = _post(client, endpoint, question)
+        if endpoint == "/whatsapp":
+            assert response.status_code == 200
+            assert response.json()["status_code"] == 200
+            return self.evolution.texts[already_sent:]
+        _assert_sse_response(response)
+        return _sse_messages(response)
+
 
 def _post(client: TestClient, endpoint: str, question: str) -> Response:
     if endpoint == "/whatsapp":
-        body = {"number": "5535999999999", "text": question}
+        body = _whatsapp_body(question)
     else:
         body = {"message": question, "user_code": "1", "user_ip": "200.0.0.1"}
     return client.post(endpoint, json=body)
-
-
-def _post_question(client: TestClient, endpoint: str, question: str) -> list[str]:
-    response = _post(client, endpoint, question)
-    _assert_sse_response(response)
-    return _sse_messages(response)
 
 
 @pytest.mark.parametrize("endpoint", ["/whatsapp", "/chat"])
@@ -332,7 +344,7 @@ def test_should_embed_normalized_question_once_through_endpoint(
 
     # Act
     with pipeline.client() as client:
-        messages = _post_question(client, endpoint, RAW_QUESTION)
+        messages = pipeline.ask(client, endpoint, RAW_QUESTION)
 
     # Assert
     assert messages == [INTRO, "Marmitaria Central"]
@@ -341,7 +353,7 @@ def test_should_embed_normalized_question_once_through_endpoint(
     )
     pipeline.vectors.query.assert_awaited_once_with(EMBEDDING, category_slug="alimentacao")
     payload, _ = pipeline.openai.generate_chat_answer.await_args.args
-    assert payload.question == RAW_QUESTION
+    assert payload.question == _received_question(endpoint)
 
 
 # --- Semantic cache through the endpoints ---------------------------------------
@@ -355,7 +367,7 @@ def test_should_store_answer_in_both_caches_on_semantic_miss(
 
     # Act
     with pipeline.client() as client:
-        messages = _post_question(client, endpoint, RAW_QUESTION)
+        messages = pipeline.ask(client, endpoint, RAW_QUESTION)
         redis_keys = client.portal.call(pipeline.redis.keys, f"{ANSWER_CACHE_KEY_PREFIX}:*")
         answer_keys = [
             key for key in redis_keys if not key.startswith(ANSWER_CACHE_CATEGORY_PREFIX)
@@ -375,7 +387,7 @@ def test_should_store_answer_in_both_caches_on_semantic_miss(
     assert len(semantic_cache_db.rows) == 1
     row = semantic_cache_db.rows[0]
     assert json.loads(row["response_json"]) == expected_json
-    assert row["input_text"] == RAW_QUESTION
+    assert row["input_text"] == _received_question(endpoint)
     assert row["normalized_text"] == NORMALIZED_QUESTION
     assert row["embedding"] == "[0.1,0.2,0.3]"
 
@@ -397,8 +409,8 @@ def test_should_run_rag_when_semantic_similarity_is_below_threshold(
 
     # Act
     with pipeline.client() as client:
-        _post_question(client, endpoint, RAW_QUESTION)
-        messages = _post_question(client, endpoint, UNRELATED_QUESTION)
+        pipeline.ask(client, endpoint, RAW_QUESTION)
+        messages = pipeline.ask(client, endpoint, UNRELATED_QUESTION)
 
     # Assert: answered by the RAG pipeline and stored as a new semantic entry.
     assert messages == [INTRO, "Pizzaria Bella"]
@@ -418,21 +430,21 @@ def test_should_store_rag_matches_in_history_only_for_pipeline_answers(
 
     # Act
     with pipeline.client() as client:
-        _post_question(client, endpoint, RAW_QUESTION)
-        _post_question(client, endpoint, RAW_QUESTION)
+        pipeline.ask(client, endpoint, RAW_QUESTION)
+        pipeline.ask(client, endpoint, RAW_QUESTION)
         history_keys = client.portal.call(history_redis.keys, "*")
         raw_items = client.portal.call(history_redis.lrange, history_keys[0], 0, -1)
 
     # Assert
     assert len(history_keys) == 1
     assert [json.loads(item) for item in raw_items] == [
-        {"role": "user", "text": RAW_QUESTION},
+        {"role": "user", "text": _received_question(endpoint)},
         {
             "role": "assistant",
             "text": "Marmitaria Central",
             "context": {"rag_matches": ["Marmitaria Central"]},
         },
-        {"role": "user", "text": RAW_QUESTION},
+        {"role": "user", "text": _received_question(endpoint)},
         {"role": "assistant", "text": "Marmitaria Central"},
     ]
     pipeline.openai.generate_chat_answer.assert_awaited_once()
@@ -448,11 +460,10 @@ def test_should_answer_through_rag_when_postgres_fails(
 
     # Act
     with pipeline.client() as client:
-        response = _post(client, endpoint, RAW_QUESTION)
+        messages = pipeline.ask(client, endpoint, RAW_QUESTION)
 
     # Assert
-    _assert_sse_response(response)
-    assert _sse_messages(response) == [INTRO, "Marmitaria Central"]
+    assert messages == [INTRO, "Marmitaria Central"]
     pipeline.openai.generate_chat_answer.assert_awaited_once()
     assert semantic_cache_db.rows == []
 
@@ -469,7 +480,7 @@ def test_should_stream_single_invalid_message_hint_for_short_message(endpoint: s
 
     # Act
     with pipeline.client() as client:
-        messages = _post_question(client, endpoint, "...")
+        messages = pipeline.ask(client, endpoint, "...")
 
     # Assert
     assert len(messages) == 1
@@ -518,7 +529,7 @@ def test_should_stream_answer_with_and_without_category_filter(
 
     # Act
     with pipeline.client() as client:
-        messages = _post_question(client, endpoint, "onde tem marmita?")
+        messages = pipeline.ask(client, endpoint, "onde tem marmita?")
 
     # Assert
     assert messages == [INTRO, "Marmitaria Central"]
