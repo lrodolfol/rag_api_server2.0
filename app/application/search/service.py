@@ -88,7 +88,7 @@ _NOT_FOUND_MESSAGES: Final[tuple[str, ...]] = (
     "Poxa, não encontrei opções relacionadas à sua pesquisa.",
     "Não localizei estabelecimentos que correspondam à sua busca.",
     "Ops, não encontrei nenhuma referência, mas podemos tentar outro tema!",
-    "Que tal tentar com outras palavras?",
+    "hmm :( não encontrei respostas. Que tal tentar com outras palavras?",
     "Talvez utilizando outros termos eu consiga encontrar o que procura.",
     "Dessa vez você não teve sorte na busca. Vamos tentar com outra busca?",
     "Não encontrei o que você procura desta vez. Vamos tentar novamente?",
