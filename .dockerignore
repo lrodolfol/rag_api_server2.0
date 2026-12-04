@@ -1,0 +1,36 @@
+# Secrets and local configuration (never baked into the image)
+.env
+.env.*
+env.json
+env.example.json
+
+# Virtual environments and caches
+.venv
+venv
+env
+__pycache__
+**/__pycache__
+*.py[cod]
+.pytest_cache
+.mypy_cache
+.ruff_cache
+
+# VCS, IDE and agent tooling
+.git
+.gitignore
+.idea
+.vscode
+.agents
+.claude
+.mine
+
+# Non-runtime project content
+tests
+tasks
+meus_prompts
+o_projeto
+app.py
+*.md
+LICENSE
+Dockerfile
+.dockerignore

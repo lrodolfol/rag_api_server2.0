@@ -54,6 +54,7 @@ class WhatsAppMessageService:
 
     async def process(self, payload: WhatsAppSearchPayload) -> None:
         """Answer the message through the RAG pipeline and send each reply in order."""
+        logger.info("WhatsApp message processing started")
         message_id = _short_id(payload.message_id)
         try:
             messages = await self._search.search(

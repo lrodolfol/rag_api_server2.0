@@ -15,6 +15,9 @@ from app.api.dependencies import get_whatsapp_message_service
 from app.api.patterns.response import ApiResponse
 from app.application.whatsapp import WhatsAppMessageService
 from app.domain import WhatsAppSearchPayload
+from app.infrastructure.logging.logger import get_logger
+
+logger = get_logger(__name__)
 
 router = APIRouter(tags=["search"])
 
@@ -30,8 +33,12 @@ async def search_whatsapp(
     service: WhatsAppMessageService = Depends(get_whatsapp_message_service),
 ) -> ApiResponse:
     """Acknowledge an EvolutionAPI webhook and answer it in background."""
+
+    logger.info("WhatsApp webhook payload received: %s", payload.model_dump_json())
     if await service.accept(payload):
         background_tasks.add_task(service.process, payload)
+    else:
+        print("failed to accept payload")
     return ApiResponse(
         status_code=status.HTTP_200_OK,
         message="Webhook received",
