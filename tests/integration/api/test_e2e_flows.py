@@ -69,6 +69,8 @@ from app.infrastructure.redis import (
 )
 from app.main import create_app
 
+API_KEY_HEADERS: dict[str, str] = {"x-api-key": "test-api-key"}
+
 
 INTRO = "Encontrei para você:"
 NOT_FOUND = "Nada encontrado."
@@ -310,7 +312,7 @@ def test_e2e_should_register_company_through_real_service(semantic_cache_db: Any
     )
     app = create_app()
     app.dependency_overrides[get_registration_service] = lambda: service
-    client = TestClient(app)
+    client = TestClient(app, headers=API_KEY_HEADERS)
 
     # Act
     response = client.post("/companies", json=_registration_payload())
@@ -340,7 +342,7 @@ def test_e2e_should_move_client_to_new_category_on_registration_update(semantic_
     )
     app = create_app()
     app.dependency_overrides[get_registration_service] = lambda: service
-    client = TestClient(app)
+    client = TestClient(app, headers=API_KEY_HEADERS)
     client.post("/companies", json=_registration_payload("123"))
     semantic_cache_db.rows = [{"category": slug} for slug in ("alimentacao", "pet_shop", "beleza", None)]
     openai.category = "Pet Shop"
@@ -373,7 +375,7 @@ def test_e2e_should_reject_inappropriate_registration_without_persisting(semanti
     )
     app = create_app()
     app.dependency_overrides[get_registration_service] = lambda: service
-    client = TestClient(app)
+    client = TestClient(app, headers=API_KEY_HEADERS)
 
     # Act
     response = client.post("/companies", json=_registration_payload())
@@ -410,7 +412,7 @@ def test_e2e_should_register_then_delete_company_through_real_services(semantic_
     app = create_app()
     app.dependency_overrides[get_registration_service] = lambda: registration
     app.dependency_overrides[get_deletion_service] = lambda: deletion
-    client = TestClient(app)
+    client = TestClient(app, headers=API_KEY_HEADERS)
     client.post("/companies", json=_registration_payload("123"))
     openai.category = "BELEZA"
     client.post("/companies", json=_registration_payload("456", "Salao"))
@@ -439,7 +441,7 @@ def test_e2e_should_answer_whatsapp_message_through_real_service(semantic_cache_
     evolution = _FakeEvolutionClient()
     app = create_app()
     _override_whatsapp(app, service, evolution)
-    client = TestClient(app)
+    client = TestClient(app, headers=API_KEY_HEADERS)
 
     # Act
     response = client.post("/whatsapp", json=_whatsapp_body("onde comer?"))
@@ -480,7 +482,7 @@ def test_e2e_should_answer_online_chat_message_through_real_service(semantic_cac
     app = create_app()
     app.dependency_overrides[get_search_service] = lambda: service
     app.dependency_overrides[get_rate_limiter] = lambda: InMemoryRateLimiter()
-    client = TestClient(app)
+    client = TestClient(app, headers=API_KEY_HEADERS)
 
     # Act
     response = client.post(
@@ -516,7 +518,7 @@ def test_e2e_should_search_only_in_the_category_of_the_question(semantic_cache_d
     app.dependency_overrides[get_registration_service] = lambda: registration
     app.dependency_overrides[get_search_service] = lambda: search
     app.dependency_overrides[get_rate_limiter] = lambda: InMemoryRateLimiter()
-    client = TestClient(app)
+    client = TestClient(app, headers=API_KEY_HEADERS)
     client.post("/companies", json=_registration_payload("123", "Padaria Central"))
     openai.category = "BELEZA"
     client.post("/companies", json=_registration_payload("456", "Salao Bela"))
@@ -538,7 +540,7 @@ def _chat_once(service: SearchService) -> None:
     app = create_app()
     app.dependency_overrides[get_search_service] = lambda: service
     app.dependency_overrides[get_rate_limiter] = lambda: InMemoryRateLimiter()
-    TestClient(app).post(
+    TestClient(app, headers=API_KEY_HEADERS).post(
         "/chat", json={"message": "onde comer?", "user_code": "1", "user_ip": "200.0.0.9"}
     )
 
@@ -593,7 +595,7 @@ def test_e2e_should_return_safe_envelope_for_infrastructure_error(semantic_cache
     app = create_app()
     app.dependency_overrides[get_search_service] = lambda: service
     app.dependency_overrides[get_rate_limiter] = lambda: InMemoryRateLimiter()
-    client = TestClient(app)
+    client = TestClient(app, headers=API_KEY_HEADERS)
 
     # Act
     response = client.post("/chat", json=_online_chat_body("onde comer?"))
@@ -617,7 +619,7 @@ def test_e2e_should_acknowledge_whatsapp_webhook_when_search_fails(
     evolution = _FakeEvolutionClient()
     app = create_app()
     _override_whatsapp(app, service, evolution)
-    client = TestClient(app)
+    client = TestClient(app, headers=API_KEY_HEADERS)
 
     # Act
     response = client.post("/whatsapp", json=_whatsapp_body("onde comer?"))
@@ -639,7 +641,7 @@ def test_e2e_should_return_safe_envelope_for_unexpected_error() -> None:
     app = create_app()
     app.dependency_overrides[get_search_service] = lambda: _BrokenSearchService()
     app.dependency_overrides[get_rate_limiter] = lambda: InMemoryRateLimiter()
-    client = TestClient(app, raise_server_exceptions=False)
+    client = TestClient(app, headers=API_KEY_HEADERS, raise_server_exceptions=False)
 
     # Act
     response = client.post("/chat", json=_online_chat_body("onde comer?"))
@@ -728,7 +730,7 @@ def test_e2e_should_answer_repeated_question_from_cache(semantic_cache_db: Any) 
     app.dependency_overrides[get_rate_limiter] = lambda: InMemoryRateLimiter()
 
     # Act
-    with TestClient(app) as client:
+    with TestClient(app, headers=API_KEY_HEADERS) as client:
         first = client.post("/chat", json=_online_chat_body("Onde comer?"))
         second = client.post("/chat", json=_online_chat_body("  onde COMER? "))
         keys = _answer_keys(client, redis_client)
@@ -762,7 +764,7 @@ def test_e2e_should_share_cache_between_whatsapp_and_online_chat(semantic_cache_
     _override_whatsapp(app, service, evolution)
 
     # Act
-    with TestClient(app) as client:
+    with TestClient(app, headers=API_KEY_HEADERS) as client:
         client.post("/whatsapp", json=_whatsapp_body("onde comer?"))
         online = client.post("/chat", json=_online_chat_body("onde comer?"))
 
@@ -789,7 +791,7 @@ def test_e2e_should_answer_from_semantic_then_exact_cache(semantic_cache_db: Any
     app.dependency_overrides[get_rate_limiter] = lambda: InMemoryRateLimiter()
 
     # Act
-    with TestClient(app) as client:
+    with TestClient(app, headers=API_KEY_HEADERS) as client:
         # 1) full miss: RAG + LLM, stored in Redis and PostgreSQL.
         first = client.post("/chat", json=_online_chat_body("Onde vende marmitas?"))
         rows_after_first = len(semantic_cache_db.rows)
@@ -858,7 +860,7 @@ def _cycle_client(
     app.dependency_overrides[get_deletion_service] = lambda: deletion
     app.dependency_overrides[get_search_service] = lambda: search
     app.dependency_overrides[get_rate_limiter] = lambda: InMemoryRateLimiter()
-    return TestClient(app), openai
+    return TestClient(app, headers=API_KEY_HEADERS), openai
 
 
 def test_e2e_should_skip_semantic_cache_after_registration_in_same_category(
@@ -1027,7 +1029,7 @@ def test_e2e_should_keep_short_message_out_of_history(semantic_cache_db: Any) ->
     app = create_app()
     app.dependency_overrides[get_search_service] = lambda: service
     app.dependency_overrides[get_rate_limiter] = lambda: InMemoryRateLimiter()
-    client = TestClient(app)
+    client = TestClient(app, headers=API_KEY_HEADERS)
 
     # Act
     short = client.post("/chat", json=_online_chat_body("..."))
@@ -1042,3 +1044,54 @@ def test_e2e_should_keep_short_message_out_of_history(semantic_cache_db: Any) ->
     stored_texts = [message.text for _, _, message in history.appended]
     assert "..." not in stored_texts
     assert stored_texts[0] == "onde comer?"
+
+
+def test_e2e_should_block_register_and_delete_without_api_key(semantic_cache_db: Any) -> None:
+    # Arrange: real services wired to fake external deps, client without the key.
+    openai = _FakeOpenAIService()
+    vectors = _FakeVectorRepository()
+    storage = _FakeStorageRepository()
+    registration = RegistrationService(
+        openai_service=openai,
+        vector_repository=vectors,
+        storage_repository=storage,
+        category_service=_category_service(),
+        semantic_cache=_semantic_cache(),
+        answer_cache=_answer_cache(),
+    )
+    deletion = DeletionService(
+        vector_repository=vectors,
+        storage_repository=storage,
+        semantic_cache=_semantic_cache(),
+        answer_cache=_answer_cache(),
+    )
+    app = create_app()
+    app.dependency_overrides[get_registration_service] = lambda: registration
+    app.dependency_overrides[get_deletion_service] = lambda: deletion
+    client = TestClient(app)
+
+    # Act
+    registered = client.post("/companies", json=_registration_payload("123"))
+    deleted = client.request("DELETE", "/companies", json={"user_code": "123"})
+    wrong_key = client.post(
+        "/companies", json=_registration_payload("123"), headers={"x-api-key": "wrong"}
+    )
+
+    # Assert: every call is refused and nothing reaches the pipeline.
+    for response in (registered, deleted, wrong_key):
+        assert response.status_code == 401
+        assert response.json()["errors"] == ["unauthorized"]
+    assert vectors.upserts == []
+    assert storage.saved == []
+
+    # Act / Assert: the same flow with the key goes through.
+    registered = client.post("/companies", json=_registration_payload("123"), headers=API_KEY_HEADERS)
+    assert registered.status_code == 201
+    assert [upsert[1] for upsert in vectors.upserts] == ["123"]
+
+    deleted = client.request(
+        "DELETE", "/companies", json={"user_code": "123"}, headers=API_KEY_HEADERS
+    )
+    assert deleted.status_code == 200
+    assert vectors.upserts == []
+    assert storage.saved == []

@@ -25,6 +25,7 @@ from app.domain.conversation import (
 )
 from app.domain.embedding import EmbeddingRecord
 from app.domain.exceptions import (
+    AuthenticationError,
     ClientStorageError,
     DomainError,
     HistoryStoreError,
@@ -38,6 +39,7 @@ from app.domain.prompts import INPUT_GUIDE, QUERY_PREFIX
 from app.domain.search import OnlineChatSearchPayload, WhatsAppSearchPayload
 
 __all__ = [
+    "AuthenticationError",
     "CacheFingerprint",
     "Category",
     "ChatAnswer",

@@ -37,8 +37,6 @@ async def search_whatsapp(
     logger.info("WhatsApp webhook payload received: %s", payload.model_dump_json())
     if await service.accept(payload):
         background_tasks.add_task(service.process, payload)
-    else:
-        print("failed to accept payload")
     return ApiResponse(
         status_code=status.HTTP_200_OK,
         message="Webhook received",

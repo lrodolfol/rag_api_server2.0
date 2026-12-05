@@ -4,10 +4,15 @@ Build and cache the infrastructure clients and application services the routes
 depend on, wiring them from the typed application configuration. Clients and
 services are cached so they are constructed once per process instead of on every
 request, and configuration is read lazily (on first use) rather than at import.
+
+It also provides :func:`require_api_key`, the inbound ``x-api-key`` check used
+by the routes that only ``rag-auth`` may call.
 """
 
+import hmac
 from functools import lru_cache
 
+from fastapi import Depends, Request
 from redis.asyncio import Redis
 
 from app.application.cache import SemanticCacheService
@@ -16,8 +21,10 @@ from app.application.deletion import DeletionService
 from app.application.registration import RegistrationService
 from app.application.search import SearchService
 from app.application.whatsapp import WhatsAppMessageService
-from app.infrastructure.config import AppConfig, get_config
+from app.domain import AuthenticationError
+from app.infrastructure.config import AppConfig, AuthConfig, get_config
 from app.infrastructure.evolution import EvolutionApiClient
+from app.infrastructure.logging.logger import get_logger
 from app.infrastructure.message_dedup import InMemoryProcessedMessageRegistry
 from app.infrastructure.openai import OpenAIService, create_openai_client
 from app.infrastructure.pinecone import (
@@ -33,6 +40,8 @@ from app.infrastructure.redis import (
     create_redis_client,
 )
 from app.infrastructure.storage import ClientStorageRepository, create_s3_client
+
+logger = get_logger(__name__)
 
 
 @lru_cache
@@ -170,3 +179,32 @@ def get_whatsapp_message_service() -> WhatsAppMessageService:
         evolution_client=_evolution_client(),
         message_registry=_processed_message_registry(),
     )
+
+
+def _auth_config() -> AuthConfig:
+    return get_config().auth
+
+
+def get_auth_config() -> AuthConfig:
+    """Provide the inbound API-key configuration (key and header name)."""
+    return _auth_config()
+
+
+async def require_api_key(
+    request: Request, auth_config: AuthConfig = Depends(get_auth_config)
+) -> None:
+    """Reject the request unless its API-key header matches ``RAG_API_KEY``.
+
+    The comparison runs in constant time. The rejection log carries only the
+    method and path: never the received value, the key or the request body.
+    """
+    received = request.headers.get(auth_config.header_name, "")
+    expected = auth_config.api_key.get_secret_value()
+    if received and hmac.compare_digest(received.encode(), expected.encode()):
+        return
+    logger.warning(
+        "Rejected request without a valid API key: %s %s",
+        request.method,
+        request.url.path,
+    )
+    raise AuthenticationError("Unauthorized")

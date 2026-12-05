@@ -29,6 +29,8 @@ from app.infrastructure.postgres import PostgresSemanticCacheRepository
 from app.infrastructure.redis import RedisAnswerCacheRepository
 from app.main import create_app
 
+API_KEY_HEADERS: dict[str, str] = {"x-api-key": "test-api-key"}
+
 
 class _FakeDeletionService:
     """In-memory stand-in recording deletions and optionally failing them."""
@@ -46,7 +48,7 @@ class _FakeDeletionService:
 def _delete(service: _FakeDeletionService, payload: dict | None) -> Response:
     app = create_app()
     app.dependency_overrides[get_deletion_service] = lambda: service
-    client = TestClient(app, raise_server_exceptions=False)
+    client = TestClient(app, headers=API_KEY_HEADERS, raise_server_exceptions=False)
     return client.request("DELETE", "/companies", json=payload)
 
 
@@ -125,7 +127,7 @@ def _real_deletion_client(
     service = DeletionService(vectors, storage, cache, answer_cache)
     app = create_app()
     app.dependency_overrides[get_deletion_service] = lambda: service
-    return TestClient(app), vectors, storage
+    return TestClient(app, headers=API_KEY_HEADERS), vectors, storage
 
 
 def test_should_return_200_when_cache_invalidation_fails(semantic_cache_db: Any) -> None:

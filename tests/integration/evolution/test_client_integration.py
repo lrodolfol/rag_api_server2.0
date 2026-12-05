@@ -25,6 +25,7 @@ SECRET_ENV_VARS: tuple[str, ...] = (
     "CLOUD_ACCESS_KEY",
     "CLOUD_SECRET_KEY",
     "DATA_BASE_PASSWORD",
+    "RAG_API_KEY",
 )
 
 

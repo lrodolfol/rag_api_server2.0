@@ -22,6 +22,10 @@ class RateLimitError(DomainError):
     """Raised when a caller exceeds the allowed request/message limit."""
 
 
+class AuthenticationError(DomainError):
+    """Raised when an inbound request does not carry a valid API key."""
+
+
 class VectorRepositoryError(DomainError):
     """Raised when an interaction with the vector database fails."""
 

@@ -28,6 +28,8 @@ from app.infrastructure.postgres import PostgresSemanticCacheRepository
 from app.infrastructure.redis import RedisAnswerCacheRepository, RedisCategoryRepository
 from app.main import create_app
 
+API_KEY_HEADERS: dict[str, str] = {"x-api-key": "test-api-key"}
+
 FOOD_KEY = "f" * 64
 BEAUTY_KEY = "e" * 64
 UNCATEGORIZED_KEY = "c" * 64
@@ -94,7 +96,7 @@ def _failing_redis() -> MagicMock:
 def _client(service: _FakeRegistrationService) -> TestClient:
     app = create_app()
     app.dependency_overrides[get_registration_service] = lambda: service
-    return TestClient(app)
+    return TestClient(app, headers=API_KEY_HEADERS)
 
 
 def test_should_register_company_and_return_created_envelope() -> None:
@@ -208,7 +210,7 @@ def test_should_pass_category_slug_to_vectors_and_storage(
     app.dependency_overrides[get_category_service] = lambda: categories
 
     # Act
-    with TestClient(app) as client:
+    with TestClient(app, headers=API_KEY_HEADERS) as client:
         response = client.post("/companies", json=_payload())
 
     # Assert
@@ -238,7 +240,7 @@ def _real_registration_client(
     app = create_app()
     app.dependency_overrides[get_registration_service] = lambda: service
     app.dependency_overrides[get_category_service] = lambda: categories
-    return TestClient(app)
+    return TestClient(app, headers=API_KEY_HEADERS)
 
 
 def test_should_invalidate_registered_category_and_uncategorized_cache_rows(

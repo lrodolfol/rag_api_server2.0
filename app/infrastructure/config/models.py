@@ -1,9 +1,9 @@
 """Typed configuration models.
 
 Each application concern (OpenAI, Pinecone, Redis, PostgreSQL, company, bucket,
-semantic cache, categories, EvolutionAPI) is modelled as its own section so the rest of the
-codebase depends on a single, validated configuration object instead of reading
-environment data ad hoc.
+semantic cache, categories, EvolutionAPI, inbound ``x-api-key`` auth) is modelled
+as its own section so the rest of the codebase depends on a single, validated
+configuration object instead of reading environment data ad hoc.
 
 Secrets use ``pydantic.SecretStr`` so their values are masked in logs, ``repr``
 and tracebacks, preventing accidental leakage of sensitive data.
@@ -172,6 +172,18 @@ class EvolutionApiConfig(BaseModel):
     timeout_seconds: float = Field(gt=0)
 
 
+class AuthConfig(BaseModel):
+    """Inbound request authentication configuration.
+
+    ``api_key`` is the shared key sent by ``rag-auth`` and comes only from the
+    ``RAG_API_KEY`` environment variable. ``header_name`` is the header that
+    carries it and comes from the configuration file.
+    """
+
+    api_key: SecretStr
+    header_name: str = Field(min_length=1)
+
+
 class AppConfig(BaseModel):
     """Root configuration object aggregating every section."""
 
@@ -186,3 +198,4 @@ class AppConfig(BaseModel):
     semantic_cache: SemanticCacheConfig
     categories: CategoriesConfig
     evolution_api: EvolutionApiConfig
+    auth: AuthConfig

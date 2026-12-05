@@ -5,7 +5,9 @@ standard :class:`ApiResponse` envelope, so clients always receive the same
 ``status_code``/``message``/``errors`` shape.
 
 Client-facing errors (:class:`InappropriateContentError`,
-:class:`RateLimitError`) keep their safe, human-readable message. Every other
+:class:`RateLimitError`) keep their safe, human-readable message.
+:class:`AuthenticationError` (missing or invalid ``x-api-key``) always maps to
+a generic 401 that never says whether the key was absent or wrong. Every other
 domain error and any unexpected exception are surfaced as a single generic
 message: stack traces, provider payloads and other internal details are logged
 server-side but never exposed to the client (see ``security.md`` and
@@ -18,13 +20,20 @@ from fastapi import FastAPI, Request, status
 from fastapi.responses import JSONResponse
 
 from app.api.patterns.response import ApiResponse
-from app.domain import DomainError, InappropriateContentError, RateLimitError
+from app.domain import (
+    AuthenticationError,
+    DomainError,
+    InappropriateContentError,
+    RateLimitError,
+)
 from app.infrastructure.logging.logger import get_logger
 
 logger = get_logger(__name__)
 
 INTERNAL_ERROR_MESSAGE: Final[str] = "An unexpected error occurred."
 INTERNAL_ERROR_CODE: Final[str] = "internal_error"
+UNAUTHORIZED_MESSAGE: Final[str] = "Unauthorized"
+UNAUTHORIZED_CODE: Final[str] = "unauthorized"
 
 
 def _envelope(status_code: int, message: str, error_code: str) -> JSONResponse:
@@ -46,6 +55,15 @@ async def _handle_rate_limit(_: Request, exception: RateLimitError) -> JSONRespo
     """Return a 429 envelope when a caller exceeds the allowed message limit."""
     return _envelope(
         status.HTTP_429_TOO_MANY_REQUESTS, str(exception), "rate_limit_exceeded"
+    )
+
+
+async def _handle_authentication_error(
+    _: Request, exception: AuthenticationError
+) -> JSONResponse:
+    """Return a generic 401 envelope for requests without a valid API key."""
+    return _envelope(
+        status.HTTP_401_UNAUTHORIZED, UNAUTHORIZED_MESSAGE, UNAUTHORIZED_CODE
     )
 
 
@@ -79,5 +97,8 @@ def register_exception_handlers(application: FastAPI) -> None:
         InappropriateContentError, _handle_inappropriate_content
     )
     application.add_exception_handler(RateLimitError, _handle_rate_limit)
+    application.add_exception_handler(
+        AuthenticationError, _handle_authentication_error
+    )
     application.add_exception_handler(DomainError, _handle_domain_error)
     application.add_exception_handler(Exception, _handle_unexpected_error)

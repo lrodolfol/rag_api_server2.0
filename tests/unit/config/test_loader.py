@@ -16,6 +16,7 @@ SECRET_VALUES: dict[str, str] = {
     "CLOUD_ACCESS_KEY": "bucket-access-secret",
     "CLOUD_SECRET_KEY": "bucket-secret-secret",
     "DATA_BASE_PASSWORD": "postgres-secret",
+    "RAG_API_KEY": "test-api-key",
 }
 
 
@@ -91,6 +92,9 @@ def _section(index_name: str, env_label: str) -> dict[str, Any]:
         "evolution_api": {
             "base_url": "http://localhost:3030",
             "timeout_seconds": 10,
+        },
+        "auth": {
+            "header_name": "x-api-key",
         },
     }
 
@@ -184,6 +188,7 @@ def test_should_resolve_secrets_from_environment_variables(
     assert config.bucket.access_key.get_secret_value() == "bucket-access-secret"
     assert config.bucket.secret_key.get_secret_value() == "bucket-secret-secret"
     assert config.postgres.password.get_secret_value() == "postgres-secret"
+    assert config.auth.api_key.get_secret_value() == "test-api-key"
 
 
 def test_should_ignore_secret_value_present_in_file(
@@ -217,6 +222,7 @@ def test_should_mask_secrets_in_repr(
     assert "openai-secret" not in repr(config)
     assert "redis-secret" not in repr(config)
     assert "postgres-secret" not in repr(config)
+    assert "test-api-key" not in repr(config)
 
 
 @pytest.mark.parametrize("missing_var", sorted(set(SECRET_ENV_VARS.values())))
@@ -416,3 +422,84 @@ def test_should_raise_when_evolution_api_field_is_invalid(
     # Act / Assert
     with pytest.raises(ConfigError, match=f"evolution_api.{field}"):
         get_config()
+
+
+def test_should_load_auth_section(
+    monkeypatch: pytest.MonkeyPatch, config_file: Path, _set_secrets: None
+) -> None:
+    # Arrange
+    monkeypatch.setenv("ENVIRONMENT", "dev")
+    monkeypatch.setenv("CONFIG_FILE", str(config_file))
+
+    # Act
+    config = get_config()
+
+    # Assert
+    assert config.auth.api_key.get_secret_value() == "test-api-key"
+    assert config.auth.header_name == "x-api-key"
+
+
+def test_should_ignore_api_key_present_in_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, _set_secrets: None
+) -> None:
+    # Arrange
+    data = {"dev": _section("acha-local-services-dev", "development")}
+    data["dev"]["auth"]["api_key"] = "hardcoded-in-file"
+    monkeypatch.setenv("ENVIRONMENT", "dev")
+    monkeypatch.setenv("CONFIG_FILE", str(_write_config(tmp_path / "env.json", data)))
+
+    # Act
+    config = get_config()
+
+    # Assert
+    assert config.auth.api_key.get_secret_value() == "test-api-key"
+
+
+@pytest.mark.parametrize("value", ["", None])
+def test_should_raise_when_rag_api_key_is_missing_or_empty(
+    monkeypatch: pytest.MonkeyPatch,
+    config_file: Path,
+    _set_secrets: None,
+    value: str | None,
+) -> None:
+    # Arrange
+    monkeypatch.setenv("ENVIRONMENT", "dev")
+    monkeypatch.setenv("CONFIG_FILE", str(config_file))
+    if value is None:
+        monkeypatch.delenv("RAG_API_KEY", raising=False)
+    else:
+        monkeypatch.setenv("RAG_API_KEY", value)
+
+    # Act / Assert
+    with pytest.raises(ConfigError, match="RAG_API_KEY") as error:
+        get_config()
+    assert "test-api-key" not in str(error.value)
+
+
+def test_should_raise_when_auth_section_missing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, _set_secrets: None
+) -> None:
+    # Arrange
+    data = {"dev": _section("acha-local-services-dev", "development")}
+    del data["dev"]["auth"]
+    monkeypatch.setenv("ENVIRONMENT", "dev")
+    monkeypatch.setenv("CONFIG_FILE", str(_write_config(tmp_path / "env.json", data)))
+
+    # Act / Assert
+    with pytest.raises(ConfigError, match="auth"):
+        get_config()
+
+
+def test_should_raise_when_auth_header_name_is_empty(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, _set_secrets: None
+) -> None:
+    # Arrange
+    data = {"dev": _section("acha-local-services-dev", "development")}
+    data["dev"]["auth"]["header_name"] = ""
+    monkeypatch.setenv("ENVIRONMENT", "dev")
+    monkeypatch.setenv("CONFIG_FILE", str(_write_config(tmp_path / "env.json", data)))
+
+    # Act / Assert
+    with pytest.raises(ConfigError, match="auth.header_name") as error:
+        get_config()
+    assert "test-api-key" not in str(error.value)

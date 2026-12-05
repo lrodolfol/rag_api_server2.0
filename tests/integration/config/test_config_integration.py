@@ -22,6 +22,7 @@ SECRET_VALUES: dict[str, str] = {
     "CLOUD_ACCESS_KEY": "integration-access",
     "CLOUD_SECRET_KEY": "integration-secret",
     "DATA_BASE_PASSWORD": "integration-postgres",
+    "RAG_API_KEY": "integration-api-key",
 }
 
 
@@ -86,6 +87,7 @@ def test_should_inject_all_secrets_from_environment(
     assert config.bucket.access_key.get_secret_value() == "integration-access"
     assert config.bucket.secret_key.get_secret_value() == "integration-secret"
     assert config.postgres.password.get_secret_value() == "integration-postgres"
+    assert config.auth.api_key.get_secret_value() == "integration-api-key"
 
 
 def test_example_file_contains_no_real_secrets() -> None:
@@ -254,3 +256,51 @@ def test_should_raise_when_evolution_api_removed_from_real_file(
     # Act / Assert
     with pytest.raises(ConfigError, match="evolution_api"):
         get_config()
+
+
+@pytest.mark.parametrize("environment", ["dev", "prod"])
+@pytest.mark.parametrize("config_file", ["env.example.json", "env.json"])
+def test_should_load_auth_from_real_file(
+    monkeypatch: pytest.MonkeyPatch, environment: str, config_file: str
+) -> None:
+    # Arrange
+    path = PROJECT_ROOT / config_file
+    if not path.exists():
+        pytest.skip(f"{config_file} not present in this checkout")
+    monkeypatch.setenv("CONFIG_FILE", str(path))
+    monkeypatch.setenv("ENVIRONMENT", environment)
+
+    # Act
+    config = get_config()
+
+    # Assert
+    assert config.auth.api_key.get_secret_value() == "integration-api-key"
+    assert config.auth.header_name == "x-api-key"
+    assert "integration-api-key" not in repr(config.auth)
+
+
+def test_should_raise_when_rag_api_key_missing_with_real_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Arrange
+    monkeypatch.setenv("ENVIRONMENT", "dev")
+    monkeypatch.delenv("RAG_API_KEY", raising=False)
+
+    # Act / Assert
+    with pytest.raises(ConfigError, match="RAG_API_KEY"):
+        get_config()
+
+
+@pytest.mark.parametrize("config_file", ["env.example.json", "env.json"])
+def test_config_files_do_not_contain_api_key(config_file: str) -> None:
+    # Arrange
+    path = PROJECT_ROOT / config_file
+    if not path.exists():
+        pytest.skip(f"{config_file} not present in this checkout")
+
+    # Act
+    data = json.loads(path.read_text(encoding="utf-8"))
+
+    # Assert
+    for section in data.values():
+        assert "api_key" not in section["auth"]

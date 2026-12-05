@@ -3,6 +3,7 @@
 import pytest
 
 from app.domain import (
+    AuthenticationError,
     DomainError,
     InappropriateContentError,
     OpenIaException,
@@ -12,7 +13,12 @@ from app.domain import (
 
 @pytest.mark.parametrize(
     "exception_type",
-    [OpenIaException, InappropriateContentError, RateLimitError],
+    [
+        OpenIaException,
+        InappropriateContentError,
+        RateLimitError,
+        AuthenticationError,
+    ],
 )
 def test_should_be_a_domain_error(exception_type: type[DomainError]) -> None:
     # Act

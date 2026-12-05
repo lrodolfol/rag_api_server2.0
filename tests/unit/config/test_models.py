@@ -4,6 +4,8 @@ import pytest
 from pydantic import ValidationError
 
 from app.infrastructure.config import (
+    AppConfig,
+    AuthConfig,
     CategoriesConfig,
     EmbeddingModelConfig,
     EvolutionApiConfig,
@@ -271,3 +273,55 @@ def test_should_reject_evolution_api_config_with_non_positive_timeout(
     # Act / Assert
     with pytest.raises(ValidationError, match="timeout_seconds"):
         EvolutionApiConfig(**fields)
+
+
+AUTH_FIELDS: dict[str, object] = {
+    "api_key": "test-api-key",
+    "header_name": "x-api-key",
+}
+
+
+def test_should_build_auth_config_with_all_fields() -> None:
+    # Act
+    config = AuthConfig(**AUTH_FIELDS)
+
+    # Assert
+    assert config.api_key.get_secret_value() == "test-api-key"
+    assert config.header_name == "x-api-key"
+
+
+def test_should_mask_api_key_in_auth_config_repr() -> None:
+    # Arrange
+    config = AuthConfig(**AUTH_FIELDS)
+
+    # Act
+    text = f"{config!r} {config!s}"
+
+    # Assert
+    assert "test-api-key" not in text
+
+
+@pytest.mark.parametrize("missing_field", list(AUTH_FIELDS))
+def test_should_reject_auth_config_with_missing_field(missing_field: str) -> None:
+    # Arrange
+    fields = {k: v for k, v in AUTH_FIELDS.items() if k != missing_field}
+
+    # Act / Assert
+    with pytest.raises(ValidationError, match=missing_field):
+        AuthConfig(**fields)
+
+
+def test_should_reject_auth_config_with_empty_header_name() -> None:
+    # Arrange
+    fields = {**AUTH_FIELDS, "header_name": ""}
+
+    # Act / Assert
+    with pytest.raises(ValidationError, match="header_name"):
+        AuthConfig(**fields)
+
+
+def test_should_reject_app_config_without_auth_section() -> None:
+    # Act / Assert
+    with pytest.raises(ValidationError) as error:
+        AppConfig.model_validate({})
+    assert any(item["loc"] == ("auth",) for item in error.value.errors())
