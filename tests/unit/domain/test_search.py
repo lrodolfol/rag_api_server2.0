@@ -45,6 +45,41 @@ def test_should_extract_whatsapp_text_message_data() -> None:
     assert model.should_process is True
 
 
+def test_should_extract_whatsapp_extended_text_message() -> None:
+    # Arrange
+    payload = _webhook(
+        message={
+            "extendedTextMessage": {
+                "text": "  onde comer?  ",
+                "contextInfo": {"stanzaId": "ABC123"},
+            }
+        }
+    )
+
+    # Act
+    model = WhatsAppSearchPayload.model_validate(payload)
+
+    # Assert
+    assert model.text == "onde comer?"
+    assert model.should_process is True
+
+
+def test_should_prefer_conversation_over_extended_text() -> None:
+    # Arrange
+    payload = _webhook(
+        message={
+            "conversation": "texto simples",
+            "extendedTextMessage": {"text": "texto estendido"},
+        }
+    )
+
+    # Act
+    model = WhatsAppSearchPayload.model_validate(payload)
+
+    # Assert
+    assert model.text == "texto simples"
+
+
 def test_should_take_whatsapp_number_from_alt_jid_when_sender_is_lid() -> None:
     # Arrange
     payload = _webhook(
@@ -71,6 +106,13 @@ def test_should_take_whatsapp_number_from_alt_jid_when_sender_is_lid() -> None:
         pytest.param({"message": {}}, id="without-conversation"),
         pytest.param({"message": {"conversation": ""}}, id="empty-text"),
         pytest.param({"message": {"conversation": "   "}}, id="blank-text"),
+        pytest.param(
+            {"message": {"extendedTextMessage": {}}}, id="extended-without-text"
+        ),
+        pytest.param(
+            {"message": {"extendedTextMessage": {"text": "  "}}},
+            id="extended-blank-text",
+        ),
     ],
 )
 def test_should_not_process_ignored_whatsapp_webhooks(

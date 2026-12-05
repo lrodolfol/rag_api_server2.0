@@ -26,10 +26,30 @@ class WhatsAppMessageKey(BaseModel):
     id: str = Field(min_length=1)
 
 
+class WhatsAppExtendedText(BaseModel):
+    """Text message with extra context (reply, link preview, WhatsApp Web)."""
+
+    text: str | None = None
+
+
 class WhatsAppMessageContent(BaseModel):
-    """Content of a WhatsApp message; only plain text is supported."""
+    """Content of a WhatsApp message; only text is supported."""
+
+    model_config = ConfigDict(populate_by_name=True)
 
     conversation: str | None = None
+    extended_text_message: Annotated[
+        WhatsAppExtendedText | None, Field(alias="extendedTextMessage")
+    ] = None
+
+    @property
+    def text(self) -> str | None:
+        """Text from whichever field WhatsApp used, plain text first."""
+        if self.conversation:
+            return self.conversation
+        if self.extended_text_message:
+            return self.extended_text_message.text
+        return None
 
 
 class WhatsAppWebhookData(BaseModel):
@@ -55,8 +75,8 @@ class WhatsAppSearchPayload(BaseModel):
     def text(self) -> str | None:
         """Message text without surrounding spaces, or ``None`` when empty."""
         message = self.data.message
-        conversation = message.conversation if message else None
-        stripped = conversation.strip() if conversation else ""
+        raw_text = message.text if message else None
+        stripped = raw_text.strip() if raw_text else ""
         return stripped or None
 
     @property

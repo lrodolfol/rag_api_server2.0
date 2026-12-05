@@ -34,7 +34,13 @@ async def search_whatsapp(
 ) -> ApiResponse:
     """Acknowledge an EvolutionAPI webhook and answer it in background."""
 
-    logger.info("WhatsApp webhook payload received: %s", payload.model_dump_json())
+    # Never log the message text, the sender number or the apikey.
+    logger.info(
+        "WhatsApp webhook received: event=%s instance=%s message_id=%s",
+        payload.event,
+        payload.instance,
+        payload.message_id[:8],
+    )
     if await service.accept(payload):
         background_tasks.add_task(service.process, payload)
     return ApiResponse(
