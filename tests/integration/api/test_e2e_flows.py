@@ -36,6 +36,10 @@ from app.application.deletion import DeletionService
 from app.application.registration import RegistrationService
 from app.application.search import SearchService
 from app.application.search import service as search_service
+from app.application.text_processing.message_classifier import (
+    GREETING_RESPONSES,
+    THANKS_RESPONSES,
+)
 from app.application.whatsapp import WhatsAppMessageService
 from app.domain import (
     ChatAnswer,
@@ -498,6 +502,42 @@ def test_e2e_should_answer_online_chat_message_through_real_service(semantic_cac
     assert _sse_messages(response) == [INTRO, "Restaurante B"]
     channels = {channel for channel, _, _ in history.appended}
     assert channels == {HistoryChannel.ONLINE}
+
+
+def test_e2e_should_answer_greetings_without_llm_and_keep_only_the_search_turn(
+    semantic_cache_db: Any,
+) -> None:
+    # Arrange
+    openai = _FakeOpenAIService(answer="Restaurante B")
+    vectors = _FakeVectorRepository(
+        matches=[VectorMatch(id="v2", score=0.93, text="Restaurante B", user_code="2")]
+    )
+    history = _FakeHistoryRepository()
+    service = _search_service(openai, vectors, history)
+    app = create_app()
+    app.dependency_overrides[get_search_service] = lambda: service
+    app.dependency_overrides[get_rate_limiter] = lambda: InMemoryRateLimiter()
+    client = TestClient(app, headers=API_KEY_HEADERS)
+
+    def chat(message: str) -> list[str]:
+        body = {"message": message, "user_code": "4567895465", "user_ip": "200.148.12.188"}
+        return _sse_messages(client.post("/chat", json=body))
+
+    # Act
+    greeting = chat("oi")
+    answer = chat("onde comer?")
+    thanks = chat("obrigado")
+
+    # Assert: greetings get one category reply; only the search reaches the LLM
+    # and only its turn is stored in the history.
+    assert len(greeting) == 1 and greeting[0] in GREETING_RESPONSES
+    assert answer == [INTRO, "Restaurante B"]
+    assert len(thanks) == 1 and thanks[0] in THANKS_RESPONSES
+    assert openai.chat_phrases == [["Restaurante B"]]
+    assert [(item.role, item.text) for _, _, item in history.appended] == [
+        (MessageRole.USER, "onde comer?"),
+        (MessageRole.ASSISTANT, "Restaurante B"),
+    ]
 
 
 def test_e2e_should_search_only_in_the_category_of_the_question(semantic_cache_db: Any) -> None:

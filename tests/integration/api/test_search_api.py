@@ -38,6 +38,10 @@ from app.application.cache import SemanticCacheService
 from app.application.categories import CategoryService
 from app.application.search import SearchService
 from app.application.search import service as search_service
+from app.application.text_processing.message_classifier import (
+    GREETING_RESPONSES,
+    THANKS_RESPONSES,
+)
 from app.application.whatsapp import WhatsAppMessageService
 from app.domain import ChatAnswer, OpenIaException
 from app.infrastructure.config import (
@@ -535,3 +539,59 @@ def test_should_stream_answer_with_and_without_category_filter(
     assert messages == [INTRO, "Marmitaria Central"]
     assert pipeline.openai.classify_question.await_args.args[1] == ["ALIMENTAÇÃO", "BELEZA"]
     pipeline.vectors.query.assert_awaited_once_with(EMBEDDING, category_slug=expected_slug)
+
+
+# --- Greeting/thanks-only messages (answered without any LLM call) ------------
+
+GREETING_REPLIES = {
+    "oi": GREETING_RESPONSES,
+    "Bom dia!": GREETING_RESPONSES,
+    "obrigado": THANKS_RESPONSES,
+    "Valeu 🙏": THANKS_RESPONSES,
+}
+
+
+@pytest.mark.parametrize("endpoint", ["/whatsapp", "/chat"])
+@pytest.mark.parametrize("question", list(GREETING_REPLIES))
+def test_should_answer_greeting_with_single_category_reply_through_endpoint(
+    endpoint: str, question: str, semantic_cache_db: Any
+) -> None:
+    # Arrange
+    pipeline = _Pipeline()
+
+    # Act
+    with pipeline.client() as client:
+        messages = pipeline.ask(client, endpoint, question)
+        redis_keys = client.portal.call(pipeline.redis.keys, "*")
+
+    # Assert: one reply of the category, no intro, and no provider or cache touched.
+    assert len(messages) == 1
+    assert messages[0] in GREETING_REPLIES[question]
+    assert INTRO not in messages
+    pipeline.openai.generate_embedding_for_question.assert_not_awaited()
+    pipeline.openai.generate_chat_answer.assert_not_awaited()
+    pipeline.vectors.query.assert_not_awaited()
+    pipeline.history.get_history.assert_not_awaited()
+    pipeline.history.append_message.assert_not_awaited()
+    assert semantic_cache_db.statements == []
+    assert redis_keys == []
+
+
+def test_should_count_greetings_in_online_chat_rate_limit(semantic_cache_db: Any) -> None:
+    # Arrange: max 2 messages per window, all from the same IP.
+    pipeline = _Pipeline()
+    limiter = InMemoryRateLimiter(max_messages=2)
+    app = create_app()
+    app.dependency_overrides[get_search_service] = lambda: pipeline.service
+    app.dependency_overrides[get_rate_limiter] = lambda: limiter
+    app.dependency_overrides[get_category_service] = lambda: pipeline.categories
+    client = TestClient(app)
+
+    # Act
+    allowed = [_post(client, "/chat", "oi").status_code for _ in range(2)]
+    blocked = _post(client, "/chat", "obrigado")
+
+    # Assert
+    assert allowed == [200, 200]
+    assert blocked.status_code == 429
+    assert "rate_limit_exceeded" in blocked.json()["errors"]

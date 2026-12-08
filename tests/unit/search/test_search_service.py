@@ -1,7 +1,7 @@
 """Unit tests for :class:`SearchService` with mocked dependencies."""
 
 import logging
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -9,6 +9,11 @@ from app.application.cache import build_cache_key, build_fingerprint
 from app.application.categories import CategoryService
 from app.application.search import SearchService
 from app.application.search import service as search_service
+from app.application.text_processing import MessageCategory, MessageClassifierService
+from app.application.text_processing.message_classifier import (
+    GREETING_RESPONSES,
+    THANKS_RESPONSES,
+)
 from app.domain import (
     ChatAnswer,
     MessageContext,
@@ -745,7 +750,7 @@ async def test_should_run_pipeline_for_two_letter_message() -> None:
     mocks = _mocks()
 
     # Act
-    result = await mocks.service.search(HistoryChannel.ONLINE, "123", "oi")
+    result = await mocks.service.search(HistoryChannel.ONLINE, "123", "tv")
 
     # Assert
     assert result == [INTRO, "Padaria Central"]
@@ -1003,3 +1008,168 @@ async def test_should_warn_only_once_for_corrupted_semantic_match(
     # Assert
     warnings = [record for record in caplog.records if record.levelno == logging.WARNING]
     assert len(warnings) == 1
+
+
+# --- Greeting/thanks-only messages (answered without any LLM call) ------------
+
+GREETING_CASES = [
+    ("oi", MessageCategory.GREETING),
+    ("bom dia!", MessageCategory.GREETING),
+    ("obrigado", MessageCategory.THANKS),
+    ("valeu", MessageCategory.THANKS),
+]
+CATEGORY_RESPONSES = {
+    MessageCategory.GREETING: GREETING_RESPONSES,
+    MessageCategory.THANKS: THANKS_RESPONSES,
+}
+
+
+def _service_with_classifier(mocks: _Mocks, classifier: MessageClassifierService) -> SearchService:
+    """Same collaborators as ``mocks`` plus an injected message classifier."""
+    return SearchService(
+        openai_service=mocks.openai,
+        vector_repository=mocks.vectors,
+        history_repository=mocks.history,
+        answer_cache=mocks.answer_cache,
+        semantic_cache=mocks.semantic_cache,
+        fingerprint_config=FINGER_PRINT,
+        category_service=CategoryService(mocks.category_repository, CATEGORIES_CONFIG),
+        message_classifier=classifier,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("question", "category"), GREETING_CASES)
+async def test_should_reply_with_single_category_response_for_greeting(
+    question: str, category: MessageCategory
+) -> None:
+    # Arrange
+    mocks = _mocks()
+
+    # Act
+    result = await mocks.service.search(HistoryChannel.ONLINE, "123", question)
+
+    # Assert
+    assert len(result) == 1
+    assert result[0] in CATEGORY_RESPONSES[category]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("question", "_category"), GREETING_CASES)
+async def test_should_not_use_answer_or_not_found_messages_for_greeting(
+    question: str, _category: MessageCategory
+) -> None:
+    # Arrange
+    mocks = _mocks()
+
+    # Act
+    result = await mocks.service.search(HistoryChannel.WHATSAPP, "123", question)
+
+    # Assert
+    assert INTRO not in result
+    assert NOT_FOUND not in result
+    assert not set(result) & set(search_service._ANSWER_MESSAGES)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel", [HistoryChannel.ONLINE, HistoryChannel.WHATSAPP])
+async def test_should_not_touch_any_dependency_for_greeting(
+    channel: HistoryChannel,
+) -> None:
+    # Arrange
+    mocks = _mocks()
+
+    # Act
+    await mocks.service.search(channel, "123", "Oi, obrigado!")
+
+    # Assert
+    mocks.answer_cache.get.assert_not_awaited()
+    mocks.answer_cache.set.assert_not_awaited()
+    mocks.openai.generate_embedding_for_question.assert_not_awaited()
+    mocks.openai.generate_chat_answer.assert_not_awaited()
+    mocks.semantic_cache.find_answer.assert_not_awaited()
+    mocks.semantic_cache.store.assert_not_awaited()
+    mocks.vectors.query.assert_not_awaited()
+    mocks.openai.classify_question.assert_not_awaited()
+    mocks.category_repository.get_all.assert_not_awaited()
+    mocks.history.get_history.assert_not_awaited()
+    mocks.history.append_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_should_not_build_fingerprint_for_greeting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Arrange
+    mocks = _mocks()
+    fingerprint = Mock(side_effect=AssertionError("fingerprint must not be built"))
+    monkeypatch.setattr(search_service, "build_fingerprint", fingerprint)
+
+    # Act
+    await mocks.service.search(HistoryChannel.ONLINE, "123", "bom dia")
+
+    # Assert
+    fingerprint.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_should_log_greeting_category_but_never_the_message(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Arrange
+    mocks = _mocks()
+    caplog.set_level(logging.INFO)
+
+    # Act
+    await mocks.service.search(HistoryChannel.WHATSAPP, "123", "Muito obrigado")
+
+    # Assert
+    channel = HistoryChannel.WHATSAPP.value
+    assert f"Greeting received for channel='{channel}' (category='thanks')" in caplog.text
+    assert "Muito obrigado" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_should_run_pipeline_for_greeting_followed_by_a_question() -> None:
+    # Arrange
+    mocks = _mocks()
+
+    # Act
+    result = await mocks.service.search(HistoryChannel.ONLINE, "123", "oi, quero uma pizzaria")
+
+    # Assert
+    assert result == [INTRO, "Padaria Central"]
+    mocks.openai.generate_chat_answer.assert_awaited_once()
+    mocks.history.append_message.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_should_check_short_message_before_greeting() -> None:
+    # Arrange
+    classifier = Mock(spec=MessageClassifierService)
+    service = _service_with_classifier(_mocks(), classifier)
+
+    # Act
+    result = await service.search(HistoryChannel.ONLINE, "123", "...")
+
+    # Assert
+    assert result[0] in search_service._INVALID_MESSAGE_RESPONSES
+    classifier.classify.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_should_use_injected_message_classifier() -> None:
+    # Arrange
+    classifier = Mock(spec=MessageClassifierService)
+    classifier.classify.return_value = MessageCategory.THANKS
+    classifier.reply_for.return_value = "Por nada!"
+    mocks = _mocks()
+    service = _service_with_classifier(mocks, classifier)
+
+    # Act
+    result = await service.search(HistoryChannel.ONLINE, "123", "qualquer texto")
+
+    # Assert
+    assert result == ["Por nada!"]
+    classifier.reply_for.assert_called_once_with(MessageCategory.THANKS)
+    mocks.openai.generate_chat_answer.assert_not_awaited()

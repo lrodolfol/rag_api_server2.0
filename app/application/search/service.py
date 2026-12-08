@@ -7,6 +7,11 @@ WhatsApp and online-chat endpoints, so the flow is defined once:
   without calling the language model: the client receives a single random
   ``_INVALID_MESSAGE_RESPONSES`` hint and nothing else runs (no cache, history,
   embedding, vector search or OpenAI call, and nothing is persisted);
+* answer messages made only of greetings or thanks (``"oi"``, ``"bom dia"``,
+  ``"obrigado"``) without calling the language model: the client receives a
+  single random reply of the :class:`MessageCategory` (never prefixed with an
+  ``_ANSWER_MESSAGES`` intro) and nothing else runs (no cache, history,
+  embedding, vector search or OpenAI call, and nothing is persisted);
 * look up the exact answer cache by the question fingerprint; the stored
   ``{"respostas": [...]}`` JSON is parsed into a :class:`ChatAnswer` (hit
   returns early, without embedding the question or consulting the semantic
@@ -58,7 +63,11 @@ from app.application.cache import (
     is_cacheable_answer,
 )
 from app.application.categories import CategoryService
-from app.application.text_processing import is_short_message
+from app.application.text_processing import (
+    MessageCategory,
+    MessageClassifierService,
+    is_short_message,
+)
 from app.domain import (
     CacheFingerprint,
     ChatAnswer,
@@ -167,6 +176,7 @@ class SearchService:
         semantic_cache: SemanticCacheService,
         fingerprint_config: FingerPrintConfig,
         category_service: CategoryService,
+        message_classifier: MessageClassifierService | None = None,
     ) -> None:
         self._openai = openai_service
         self._vectors = vector_repository
@@ -175,6 +185,7 @@ class SearchService:
         self._semantic_cache = semantic_cache
         self._fingerprint_config = fingerprint_config
         self._categories = category_service
+        self._message_classifier = message_classifier or MessageClassifierService()
 
     async def search(
         self, channel: HistoryChannel, user_key: str, question: str
@@ -182,10 +193,17 @@ class SearchService:
         """Return the client messages from a cached answer or the full RAG pipeline."""
         if is_short_message(question):
             return self._short_message_reply(channel)
+
+        greeting_category = self._message_classifier.classify(question)
+        if greeting_category is not None:
+            return self._greeting_reply(channel, greeting_category)
+
         logger.info("Starting RAG pipeline for channel='%s'", channel.value)
+
         fingerprint = build_fingerprint(question, self._fingerprint_config)
         cache_key = build_cache_key(fingerprint)
         cached_answer = await self._get_cached_answer(channel, cache_key)
+
         if cached_answer is not None:
             resolved = _ResolvedAnswer(cached_answer, rag_matches=[])
         else:
@@ -202,6 +220,15 @@ class SearchService:
         """Answer a content-less message with a random hint, skipping the whole pipeline."""
         logger.info("Short message received for channel='%s', skipping RAG pipeline", channel.value)
         return [choice(_INVALID_MESSAGE_RESPONSES)]
+
+    def _greeting_reply(self, channel: HistoryChannel, category: MessageCategory) -> list[str]:
+        """Answer a greeting/thanks-only message with a category reply, skipping the pipeline."""
+        logger.info(
+            "Greeting received for channel='%s' (category='%s'), skipping RAG pipeline",
+            channel.value,
+            category.value,
+        )
+        return [self._message_classifier.reply_for(category)]
 
     @staticmethod
     def _to_client_messages(answer: ChatAnswer) -> list[str]:

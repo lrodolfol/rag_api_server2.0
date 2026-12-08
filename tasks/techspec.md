@@ -275,6 +275,12 @@ os parametros devem vir do arquivo de configurações {env.json}
      sem chamar a LLM (`is_short_message` em `app/application/text_processing`). O cliente recebe
      uma única mensagem aleatória de `_INVALID_MESSAGE_RESPONSES`, e a mensagem não passa por
      cache, embedding, Pinecone ou OpenAI, nem é gravada no histórico.
+   - Logo depois, uma mensagem formada só por cumprimentos ou agradecimentos (por exemplo `"oi"`,
+     `"bom dia!"`, `"obrigado"` ou `"oi, obrigado"`) é identificada sem chamar a LLM
+     (`MessageClassifierService` em `app/application/text_processing`). O cliente recebe uma única
+     resposta aleatória da categoria (`GREETING` ou `THANKS`), sem `_ANSWER_MESSAGES`. A mensagem
+     não passa pelos caches exato e semântico, embedding, Pinecone ou OpenAI, nem é gravada no
+     histórico. Mensagens com cumprimento e pergunta (`"oi, quero uma pizzaria"`) seguem o fluxo RAG.
 
 
 
@@ -378,6 +384,12 @@ os parametros devem vir do arquivo de configurações {env.json}
      sem chamar a LLM (`is_short_message` em `app/application/text_processing`). O cliente recebe
      uma única mensagem aleatória de `_INVALID_MESSAGE_RESPONSES`, e a mensagem não passa por
      cache, embedding, Pinecone ou OpenAI, nem é gravada no histórico.
+   - Logo depois, uma mensagem formada só por cumprimentos ou agradecimentos (por exemplo `"oi"`,
+     `"bom dia!"`, `"obrigado"` ou `"oi, obrigado"`) é identificada sem chamar a LLM
+     (`MessageClassifierService` em `app/application/text_processing`). O cliente recebe uma única
+     resposta aleatória da categoria (`GREETING` ou `THANKS`), sem `_ANSWER_MESSAGES`. A mensagem
+     não passa pelos caches exato e semântico, embedding, Pinecone ou OpenAI, nem é gravada no
+     histórico. Mensagens com cumprimento e pergunta (`"oi, quero uma pizzaria"`) seguem o fluxo RAG.
 
 
 4.
