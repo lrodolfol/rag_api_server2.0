@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, call
 import pytest
 
 from app.application.whatsapp import WhatsAppMessageService
-from app.domain import OpenIaException, WhatsAppSearchPayload
+from app.domain import FRIENDLY_ERROR_MESSAGES, OpenIaException, WhatsAppSearchPayload
 from app.infrastructure.message_dedup import InMemoryProcessedMessageRegistry
 from app.infrastructure.redis import HistoryChannel
 
@@ -140,7 +140,7 @@ async def test_should_keep_sending_after_a_failed_send() -> None:
 
 
 @pytest.mark.asyncio
-async def test_should_log_and_send_nothing_when_search_fails(
+async def test_should_send_one_friendly_message_when_search_fails(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     # Arrange
@@ -148,11 +148,37 @@ async def test_should_log_and_send_nothing_when_search_fails(
     search.search.side_effect = OpenIaException("provider failure")
 
     # Act
+    with caplog.at_level(logging.INFO):
+        await service.process(_payload())
+
+    # Assert: one friendly reply to the same instance/apikey/number; nothing else touched.
+    client.send_text.assert_awaited_once()
+    instance, api_key, number, text = client.send_text.await_args.args
+    assert (instance, api_key, number) == ("teste01", API_KEY, NUMBER)
+    assert text in FRIENDLY_ERROR_MESSAGES
+    search.search.assert_awaited_once()
+    assert "WhatsApp search failed" in caplog.text
+    assert text not in caplog.text
+    assert API_KEY not in caplog.text
+    assert NUMBER not in caplog.text
+    assert "onde comer?" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_should_not_raise_when_search_and_friendly_send_fail(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Arrange
+    service, search, client = _service()
+    search.search.side_effect = RuntimeError("unexpected")
+    client.send_text.side_effect = RuntimeError("send failure")
+
+    # Act
     with caplog.at_level(logging.ERROR):
         await service.process(_payload())
 
-    # Assert: no exception propagated, error logged without sensitive data.
-    client.send_text.assert_not_awaited()
-    assert "WhatsApp search failed" in caplog.text
+    # Assert: no exception propagated, both failures logged without sensitive data.
+    client.send_text.assert_awaited_once()
+    assert "WhatsApp friendly error send failed" in caplog.text
     assert API_KEY not in caplog.text
     assert NUMBER not in caplog.text

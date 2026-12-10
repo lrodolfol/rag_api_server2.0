@@ -12,11 +12,19 @@ domain error and any unexpected exception are surfaced as a single generic
 message: stack traces, provider payloads and other internal details are logged
 server-side but never exposed to the client (see ``security.md`` and
 ``error-handling.md``).
+
+On the online-chat route (``/chat``) the generic 500 message and the payload
+validation error (422) carry a random friendly message for the end user
+instead (:func:`pick_friendly_error_message`); the status, the envelope and the
+technical ``errors`` code stay the same. Every other route keeps the generic
+English message and FastAPI's default 422 body.
 """
 
 from typing import Final
 
 from fastapi import FastAPI, Request, status
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from app.api.patterns.response import ApiResponse
@@ -25,6 +33,7 @@ from app.domain import (
     DomainError,
     InappropriateContentError,
     RateLimitError,
+    pick_friendly_error_message,
 )
 from app.infrastructure.logging.logger import get_logger
 
@@ -34,6 +43,20 @@ INTERNAL_ERROR_MESSAGE: Final[str] = "An unexpected error occurred."
 INTERNAL_ERROR_CODE: Final[str] = "internal_error"
 UNAUTHORIZED_MESSAGE: Final[str] = "Unauthorized"
 UNAUTHORIZED_CODE: Final[str] = "unauthorized"
+VALIDATION_ERROR_CODE: Final[str] = "validation_error"
+CHAT_PATH: Final[str] = "/chat"
+
+
+def _is_chat_request(request: Request) -> bool:
+    """Return whether the request targets the online-chat route."""
+    return request.url.path == CHAT_PATH
+
+
+def _internal_error_message(request: Request) -> str:
+    """Pick the 500 message: friendly on the chat route, generic elsewhere."""
+    if _is_chat_request(request):
+        return pick_friendly_error_message()
+    return INTERNAL_ERROR_MESSAGE
 
 
 def _envelope(status_code: int, message: str, error_code: str) -> JSONResponse:
@@ -67,23 +90,36 @@ async def _handle_authentication_error(
     )
 
 
-async def _handle_domain_error(_: Request, exception: DomainError) -> JSONResponse:
+async def _handle_domain_error(request: Request, exception: DomainError) -> JSONResponse:
     """Return a safe 500 envelope for infrastructure/provider domain failures."""
     logger.exception("Unhandled domain error reached the API boundary")
     return _envelope(
         status.HTTP_500_INTERNAL_SERVER_ERROR,
-        INTERNAL_ERROR_MESSAGE,
+        _internal_error_message(request),
         INTERNAL_ERROR_CODE,
     )
 
 
-async def _handle_unexpected_error(_: Request, exception: Exception) -> JSONResponse:
+async def _handle_unexpected_error(request: Request, exception: Exception) -> JSONResponse:
     """Return a safe 500 envelope for any otherwise-unhandled exception."""
     logger.exception("Unexpected error reached the API boundary")
     return _envelope(
         status.HTTP_500_INTERNAL_SERVER_ERROR,
-        INTERNAL_ERROR_MESSAGE,
+        _internal_error_message(request),
         INTERNAL_ERROR_CODE,
+    )
+
+
+async def _handle_validation_error(
+    request: Request, exception: RequestValidationError
+) -> JSONResponse:
+    """Return a friendly 422 envelope on the chat route; FastAPI's default elsewhere."""
+    if not _is_chat_request(request):
+        return await request_validation_exception_handler(request, exception)
+    return _envelope(
+        status.HTTP_422_UNPROCESSABLE_ENTITY,
+        pick_friendly_error_message(),
+        VALIDATION_ERROR_CODE,
     )
 
 
@@ -97,6 +133,9 @@ def register_exception_handlers(application: FastAPI) -> None:
         InappropriateContentError, _handle_inappropriate_content
     )
     application.add_exception_handler(RateLimitError, _handle_rate_limit)
+    application.add_exception_handler(
+        RequestValidationError, _handle_validation_error
+    )
     application.add_exception_handler(
         AuthenticationError, _handle_authentication_error
     )

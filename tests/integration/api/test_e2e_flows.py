@@ -42,6 +42,7 @@ from app.application.text_processing.message_classifier import (
 )
 from app.application.whatsapp import WhatsAppMessageService
 from app.domain import (
+    FRIENDLY_ERROR_MESSAGES,
     ChatAnswer,
     CompanyRegistrationRequest,
     EmbeddingRecord,
@@ -640,12 +641,12 @@ def test_e2e_should_return_safe_envelope_for_infrastructure_error(semantic_cache
     # Act
     response = client.post("/chat", json=_online_chat_body("onde comer?"))
 
-    # Assert: generic 500 envelope, no internal detail leaked.
+    # Assert: friendly 500 envelope, no internal detail leaked.
     assert response.status_code == 500
     body = response.json()
     assert body["status_code"] == 500
     assert body["errors"] == ["internal_error"]
-    assert body["message"] == "An unexpected error occurred."
+    assert body["message"] in FRIENDLY_ERROR_MESSAGES
     assert "Failed to query vectors" not in body["message"]
 
 
@@ -664,10 +665,11 @@ def test_e2e_should_acknowledge_whatsapp_webhook_when_search_fails(
     # Act
     response = client.post("/whatsapp", json=_whatsapp_body("onde comer?"))
 
-    # Assert: the failure stays in background; nothing is sent to the user.
+    # Assert: the failure stays in background; the user gets one friendly reply.
     assert response.status_code == 200
     assert response.json()["errors"] == []
-    assert evolution.sent == []
+    assert len(evolution.sent) == 1
+    assert evolution.sent[0][3] in FRIENDLY_ERROR_MESSAGES
 
 
 def test_e2e_should_return_safe_envelope_for_unexpected_error() -> None:
@@ -686,11 +688,11 @@ def test_e2e_should_return_safe_envelope_for_unexpected_error() -> None:
     # Act
     response = client.post("/chat", json=_online_chat_body("onde comer?"))
 
-    # Assert: still the generic 500 envelope, no internal detail leaked.
+    # Assert: still the friendly 500 envelope, no internal detail leaked.
     assert response.status_code == 500
     body = response.json()
     assert body["errors"] == ["internal_error"]
-    assert body["message"] == "An unexpected error occurred."
+    assert body["message"] in FRIENDLY_ERROR_MESSAGES
     assert "boom" not in body["message"]
 
 

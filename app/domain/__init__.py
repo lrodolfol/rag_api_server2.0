@@ -35,6 +35,10 @@ from app.domain.exceptions import (
     RateLimitError,
     VectorRepositoryError,
 )
+from app.domain.friendly_errors import (
+    FRIENDLY_ERROR_MESSAGES,
+    pick_friendly_error_message,
+)
 from app.domain.prompts import INPUT_GUIDE, QUERY_PREFIX
 from app.domain.search import OnlineChatSearchPayload, WhatsAppSearchPayload
 
@@ -49,6 +53,7 @@ __all__ = [
     "CompanyRegistrationRequest",
     "DomainError",
     "EmbeddingRecord",
+    "FRIENDLY_ERROR_MESSAGES",
     "HistoryStoreError",
     "InappropriateContentError",
     "INPUT_GUIDE",
@@ -65,5 +70,6 @@ __all__ = [
     "SemanticCacheMatch",
     "VectorRepositoryError",
     "WhatsAppSearchPayload",
+    "pick_friendly_error_message",
     "slugify",
 ]

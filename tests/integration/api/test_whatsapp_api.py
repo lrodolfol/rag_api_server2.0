@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 
 from app.api.dependencies import get_whatsapp_message_service
 from app.application.whatsapp import WhatsAppMessageService
-from app.domain import OpenIaException
+from app.domain import FRIENDLY_ERROR_MESSAGES, OpenIaException
 from app.infrastructure.message_dedup import InMemoryProcessedMessageRegistry
 from app.infrastructure.redis import HistoryChannel
 from app.main import create_app
@@ -175,7 +175,7 @@ def test_should_acknowledge_ignored_webhooks_without_processing() -> None:
     assert evolution.sent == []
 
 
-def test_should_acknowledge_and_send_nothing_when_search_fails() -> None:
+def test_should_acknowledge_and_send_friendly_message_when_search_fails() -> None:
     # Arrange
     search = _FakeSearchService(fail=True)
     evolution = _FakeEvolutionClient()
@@ -184,10 +184,13 @@ def test_should_acknowledge_and_send_nothing_when_search_fails() -> None:
     # Act
     response = client.post("/whatsapp", json=SPEC_WEBHOOK)
 
-    # Assert: the failure stays in background; the webhook is still acknowledged.
+    # Assert: the failure stays in background; the user gets one friendly reply.
     _assert_acknowledged(response)
     assert len(search.calls) == 1
-    assert evolution.sent == []
+    assert len(evolution.sent) == 1
+    instance, api_key, number, text = evolution.sent[0]
+    assert (instance, api_key, number) == ("teste01", API_KEY, "553598509829")
+    assert text in FRIENDLY_ERROR_MESSAGES
 
 
 def test_should_reject_webhook_without_message_key() -> None:

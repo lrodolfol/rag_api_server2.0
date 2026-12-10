@@ -43,7 +43,7 @@ from app.application.text_processing.message_classifier import (
     THANKS_RESPONSES,
 )
 from app.application.whatsapp import WhatsAppMessageService
-from app.domain import ChatAnswer, OpenIaException
+from app.domain import FRIENDLY_ERROR_MESSAGES, ChatAnswer, OpenIaException
 from app.infrastructure.config import (
     CategoriesConfig,
     FingerPrintConfig,
@@ -219,6 +219,7 @@ def test_should_return_safe_envelope_instead_of_stream_when_openai_fails() -> No
     body = response.json()
     assert body["status_code"] == 500
     assert body["errors"] == ["internal_error"]
+    assert body["message"] in FRIENDLY_ERROR_MESSAGES
     assert "internal detail" not in body["message"]
 
 

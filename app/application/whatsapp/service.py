@@ -6,7 +6,10 @@ answer message back through the EvolutionAPI.
 
 :meth:`WhatsAppMessageService.accept` is fast and runs inside the request, so the
 webhook can be acknowledged immediately; :meth:`WhatsAppMessageService.process`
-runs in background and never propagates errors. The ``apikey``, the message
+runs in background and never propagates errors: when the search fails, the user
+receives one friendly error message instead of being left without an answer.
+That message never goes through the search pipeline, so it is never stored in
+the answer caches nor in the conversation history. The ``apikey``, the message
 text, the answer and the sender number are never logged: at most an 8-character
 prefix of the message id.
 """
@@ -14,7 +17,7 @@ prefix of the message id.
 from typing import Final
 
 from app.application.search import SearchService
-from app.domain import WhatsAppSearchPayload
+from app.domain import WhatsAppSearchPayload, pick_friendly_error_message
 from app.domain.search import MESSAGES_UPSERT_EVENT
 from app.infrastructure.evolution import EvolutionApiClient
 from app.infrastructure.logging.logger import get_logger
@@ -61,8 +64,9 @@ class WhatsAppMessageService:
                 HistoryChannel.WHATSAPP, payload.number, payload.text or ""
             )
         except Exception:
-            # Runs in background: nothing above would handle it, so log and stop.
+            # Runs in background: nothing above would handle it, so log and warn the user.
             logger.exception("WhatsApp search failed: message_id=%s", message_id)
+            await self._send_friendly_error(payload, message_id)
             return
         await self._send_all(payload, messages)
         logger.info(
@@ -70,6 +74,19 @@ class WhatsAppMessageService:
             message_id,
             len(messages),
         )
+
+    async def _send_friendly_error(
+        self, payload: WhatsAppSearchPayload, message_id: str
+    ) -> None:
+        # Last resort inside a background task: a failure here must never propagate.
+        try:
+            await self._send_all(payload, [pick_friendly_error_message()])
+        except Exception as error:
+            logger.error(
+                "WhatsApp friendly error send failed: error=%s message_id=%s",
+                type(error).__name__,
+                message_id,
+            )
 
     async def _send_all(
         self, payload: WhatsAppSearchPayload, messages: list[str]
