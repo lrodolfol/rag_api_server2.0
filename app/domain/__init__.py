@@ -5,6 +5,7 @@ package must stay free of framework and infrastructure dependencies (FastAPI,
 boto3, HTTP/provider clients) so the domain remains independently testable.
 """
 
+from app.domain.analytics import AnalyticsChannel, AnalyticsEvent, SearchOutcome
 from app.domain.answer import ChatAnswer
 from app.domain.cache import (
     CacheFingerprint,
@@ -43,6 +44,8 @@ from app.domain.prompts import INPUT_GUIDE, QUERY_PREFIX
 from app.domain.search import OnlineChatSearchPayload, WhatsAppSearchPayload
 
 __all__ = [
+    "AnalyticsChannel",
+    "AnalyticsEvent",
     "AuthenticationError",
     "CacheFingerprint",
     "Category",
@@ -66,6 +69,7 @@ __all__ = [
     "PayloadQuestionOpenIA",
     "QUERY_PREFIX",
     "RateLimitError",
+    "SearchOutcome",
     "SemanticCacheEntry",
     "SemanticCacheMatch",
     "VectorRepositoryError",

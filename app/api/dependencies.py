@@ -15,6 +15,7 @@ from functools import lru_cache
 from fastapi import Depends, Request
 from redis.asyncio import Redis
 
+from app.application.analytics import AnalyticsService
 from app.application.cache import SemanticCacheService
 from app.application.categories import CategoryService
 from app.application.deletion import DeletionService
@@ -31,7 +32,10 @@ from app.infrastructure.pinecone import (
     PineconeVectorRepository,
     create_pinecone_client,
 )
-from app.infrastructure.postgres import PostgresSemanticCacheRepository
+from app.infrastructure.postgres import (
+    PostgresAnalyticsRepository,
+    PostgresSemanticCacheRepository,
+)
 from app.infrastructure.rate_limit import InMemoryRateLimiter
 from app.infrastructure.redis import (
     RedisAnswerCacheRepository,
@@ -111,6 +115,17 @@ def _semantic_cache_service() -> SemanticCacheService:
 
 
 @lru_cache
+def _analytics_service() -> AnalyticsService:
+    config: AppConfig = get_config()
+    repository = PostgresAnalyticsRepository(
+        postgres_config=config.postgres, analytics_config=config.analytics
+    )
+    return AnalyticsService(
+        repository=repository, user_hash_salt=config.analytics.user_hash_salt
+    )
+
+
+@lru_cache
 def _rate_limiter() -> InMemoryRateLimiter:
     # Cached so the in-memory per-IP windows are shared across all requests.
     return InMemoryRateLimiter()
@@ -159,6 +174,7 @@ def get_search_service() -> SearchService:
         semantic_cache=_semantic_cache_service(),
         fingerprint_config=get_config().finger_print,
         category_service=_category_service(),
+        analytics=_analytics_service(),
     )
 
 

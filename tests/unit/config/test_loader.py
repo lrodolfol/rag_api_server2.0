@@ -17,6 +17,7 @@ SECRET_VALUES: dict[str, str] = {
     "CLOUD_SECRET_KEY": "bucket-secret-secret",
     "DATA_BASE_PASSWORD": "postgres-secret",
     "RAG_API_KEY": "test-api-key",
+    "ANALYTICS_HASH_SALT": "test-analytics-salt",
 }
 
 
@@ -95,6 +96,9 @@ def _section(index_name: str, env_label: str) -> dict[str, Any]:
         },
         "auth": {
             "header_name": "x-api-key",
+        },
+        "analytics": {
+            "table": "analytics_events",
         },
     }
 

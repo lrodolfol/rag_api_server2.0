@@ -43,7 +43,12 @@ WhatsApp and online-chat endpoints, so the flow is defined once:
   exact or semantic cache, or a search without matches, are stored without
   ``context``, and the caches never receive the matches;
 * return the messages for the client: a random intro followed by each item, or
-  a single random 'not found' message when there are no items.
+  a single random 'not found' message when there are no items;
+* record one anonymized usage event per message (when an
+  :class:`AnalyticsService` is given) with how it was answered (short, greeting,
+  exact cache, semantic cache, RAG pipeline or error), the category slug, the
+  number of answer items and the latency. A failed search records ``error`` and
+  the exception is re-raised unchanged.
 
 The service is channel-agnostic: callers pass the :class:`HistoryChannel` and the
 per-channel user key (WhatsApp number or online ``user_code``), keeping the
@@ -53,9 +58,11 @@ configured versions. Every external interaction is delegated to the existing
 infrastructure and cache services, so this layer only coordinates the steps
 without duplicating their logic.
 """
+import time
 from random import choice
 from typing import Final, NamedTuple
 
+from app.application.analytics import AnalyticsService
 from app.application.cache import (
     SemanticCacheService,
     build_cache_key,
@@ -77,6 +84,7 @@ from app.domain import (
     MessageRole,
     OpenIaException,
     PayloadQuestionOpenIA,
+    SearchOutcome,
     SemanticCacheMatch,
 )
 from app.infrastructure.config import FingerPrintConfig
@@ -149,10 +157,25 @@ class _PipelineResult(NamedTuple):
 
 
 class _ResolvedAnswer(NamedTuple):
-    """Answer for the client plus the RAG matched texts behind it (empty when cached)."""
+    """Answer for the client, the RAG matched texts behind it and where it came from.
+
+    ``rag_matches`` is empty when the answer came from a cache; ``category_slug``
+    is only known when the RAG pipeline ran.
+    """
 
     answer: ChatAnswer
     rag_matches: list[str]
+    outcome: SearchOutcome
+    category_slug: str | None = None
+
+
+class _SearchResult(NamedTuple):
+    """Messages for the client plus the analytics data of how they were produced."""
+
+    messages: list[str]
+    outcome: SearchOutcome
+    category_slug: str | None = None
+    results_count: int = 0
 
 
 class _AcceptedAnswer(NamedTuple):
@@ -177,6 +200,7 @@ class SearchService:
         fingerprint_config: FingerPrintConfig,
         category_service: CategoryService,
         message_classifier: MessageClassifierService | None = None,
+        analytics: AnalyticsService | None = None,
     ) -> None:
         self._openai = openai_service
         self._vectors = vector_repository
@@ -186,17 +210,34 @@ class SearchService:
         self._fingerprint_config = fingerprint_config
         self._categories = category_service
         self._message_classifier = message_classifier or MessageClassifierService()
+        self._analytics = analytics
 
     async def search(
         self, channel: HistoryChannel, user_key: str, question: str
     ) -> list[str]:
-        """Return the client messages from a cached answer or the full RAG pipeline."""
+        """Return the client messages and record the usage event of the message."""
+        started_at = time.perf_counter()
+        try:
+            result = await self._resolve(channel, user_key, question)
+        except Exception:
+            failed = _SearchResult([], SearchOutcome.ERROR)
+            await self._record(channel, user_key, started_at, failed)
+            raise
+        await self._record(channel, user_key, started_at, result)
+        return result.messages
+
+    async def _resolve(
+        self, channel: HistoryChannel, user_key: str, question: str
+    ) -> _SearchResult:
+        """Answer from a short/greeting reply, a cached answer or the full RAG pipeline."""
         if is_short_message(question):
-            return self._short_message_reply(channel)
+            return _SearchResult(self._short_message_reply(channel), SearchOutcome.SHORT)
 
         greeting_category = self._message_classifier.classify(question)
         if greeting_category is not None:
-            return self._greeting_reply(channel, greeting_category)
+            return _SearchResult(
+                self._greeting_reply(channel, greeting_category), SearchOutcome.GREETING
+            )
 
         logger.info("Starting RAG pipeline for channel='%s'", channel.value)
 
@@ -205,7 +246,7 @@ class SearchService:
         cached_answer = await self._get_cached_answer(channel, cache_key)
 
         if cached_answer is not None:
-            resolved = _ResolvedAnswer(cached_answer, rag_matches=[])
+            resolved = _ResolvedAnswer(cached_answer, [], SearchOutcome.EXACT_CACHE)
         else:
             resolved = await self._answer_on_cache_miss(
                 channel, user_key, question, fingerprint, cache_key
@@ -213,7 +254,31 @@ class SearchService:
         await self._persist_turn(
             channel, user_key, question, resolved.answer, resolved.rag_matches
         )
-        return self._to_client_messages(resolved.answer)
+        return _SearchResult(
+            self._to_client_messages(resolved.answer),
+            resolved.outcome,
+            resolved.category_slug,
+            len(resolved.answer.respostas),
+        )
+
+    async def _record(
+        self,
+        channel: HistoryChannel,
+        user_key: str,
+        started_at: float,
+        result: _SearchResult,
+    ) -> None:
+        """Record the usage event of the message when analytics are enabled."""
+        if self._analytics is None:
+            return
+        await self._analytics.record(
+            channel,
+            user_key,
+            result.outcome,
+            started_at=started_at,
+            results_count=result.results_count,
+            category=result.category_slug,
+        )
 
     @staticmethod
     def _short_message_reply(channel: HistoryChannel) -> list[str]:
@@ -278,13 +343,15 @@ class SearchService:
             channel, cache_key, fingerprint, embedding
         )
         if semantic_answer is not None:
-            return _ResolvedAnswer(semantic_answer, rag_matches=[])
+            return _ResolvedAnswer(semantic_answer, [], SearchOutcome.SEMANTIC_CACHE)
         result = await self._run_pipeline(channel, user_key, question, embedding)
         await self._store_answer(
             cache_key, fingerprint, question, result.answer, embedding, result.category_slug
         )
         logger.info("RAG pipeline completed, response ready for channel='%s'", channel.value)
-        return _ResolvedAnswer(result.answer, result.rag_matches)
+        return _ResolvedAnswer(
+            result.answer, result.rag_matches, SearchOutcome.RAG, result.category_slug
+        )
 
     async def _answer_from_semantic_cache(
         self,

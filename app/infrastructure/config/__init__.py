@@ -6,6 +6,7 @@ rest of the application to obtain it.
 
 from app.infrastructure.config.loader import ConfigError, get_config
 from app.infrastructure.config.models import (
+    AnalyticsConfig,
     AppConfig,
     AuthConfig,
     BucketConfig,
@@ -23,6 +24,7 @@ from app.infrastructure.config.models import (
 )
 
 __all__ = [
+    "AnalyticsConfig",
     "AppConfig",
     "AuthConfig",
     "BucketConfig",

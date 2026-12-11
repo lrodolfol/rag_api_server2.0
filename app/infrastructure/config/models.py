@@ -184,6 +184,19 @@ class AuthConfig(BaseModel):
     header_name: str = Field(min_length=1)
 
 
+class AnalyticsConfig(BaseModel):
+    """Usage-analytics events configuration.
+
+    ``table`` is the PostgreSQL table receiving one event per chat/WhatsApp
+    message. ``user_hash_salt`` keys the HMAC that anonymizes the user key
+    (phone number or ``user_code``) and comes only from the
+    ``ANALYTICS_HASH_SALT`` environment variable.
+    """
+
+    table: str = Field(min_length=1)
+    user_hash_salt: SecretStr
+
+
 class AppConfig(BaseModel):
     """Root configuration object aggregating every section."""
 
@@ -199,3 +212,4 @@ class AppConfig(BaseModel):
     categories: CategoriesConfig
     evolution_api: EvolutionApiConfig
     auth: AuthConfig
+    analytics: AnalyticsConfig

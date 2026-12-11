@@ -37,6 +37,7 @@ SECRET_ENV_VARS: Final[dict[tuple[str, str], str]] = {
     ("bucket", "secret_key"): "CLOUD_SECRET_KEY",
     ("postgres", "password"): "DATA_BASE_PASSWORD",
     ("auth", "api_key"): "RAG_API_KEY",
+    ("analytics", "user_hash_salt"): "ANALYTICS_HASH_SALT",
 }
 
 

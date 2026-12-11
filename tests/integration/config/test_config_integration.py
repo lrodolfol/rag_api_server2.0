@@ -23,6 +23,7 @@ SECRET_VALUES: dict[str, str] = {
     "CLOUD_SECRET_KEY": "integration-secret",
     "DATA_BASE_PASSWORD": "integration-postgres",
     "RAG_API_KEY": "integration-api-key",
+    "ANALYTICS_HASH_SALT": "integration-analytics-salt",
 }
 
 
